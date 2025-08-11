@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "637075821999",
+    "project_id": "mymarket-7090f",
+    "storage_bucket": "mymarket-7090f.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:637075821999:android:689767434116325efb4b5a",
+        "android_client_info": {
+          "package_name": "au.utas.edu.my_market.my_market"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCdcGlgeXZnmkqNrVkrEHcWKqxbMJbp4z4"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
