@@ -162,7 +162,7 @@ class _LoginPageState extends State<LoginPage> {
               controller: usernameController,
               textInputAction: TextInputAction.next,
               decoration: const InputDecoration(
-                labelText: 'Email',
+                labelText: 'Username',
                 border: OutlineInputBorder(),
               ),
             ),
