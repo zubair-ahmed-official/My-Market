@@ -15,11 +15,17 @@ class _FrontPageState extends State<FrontPage> {
   final MapController _map = MapController();
   final TextEditingController _searchCtrl = TextEditingController();
 
-  LatLng _center = const LatLng(-33.8688, 151.2093); // Sydney default
-  LatLng? _me;                       // live user position
-  bool _following = true;            // follow like Uber
+  LatLng _center = const LatLng(-33.8688, 151.2093); // default: Sydney
+  LatLng? _me;
+  bool _following = true;
   StreamSubscription<Position>? _posSub;
   StreamSubscription<ServiceStatus>? _serviceSub;
+
+  // --- Simple filter state (to wire into Firestore later) ---
+  String _selectedType = 'All';
+  double _selectedDistanceKm = 5.0;
+
+  final List<String> _types = const ['All', 'Farmers', 'Flea', 'Night', 'Organic'];
 
   @override
   void initState() {
@@ -65,9 +71,7 @@ class _FrontPageState extends State<FrontPage> {
       ),
     ).listen((pos) {
       _me = LatLng(pos.latitude, pos.longitude);
-      if (_following) {
-        _moveTo(_me!, zoom: _map.camera.zoom);
-      }
+      if (_following) _moveTo(_me!, zoom: _map.camera.zoom);
       if (mounted) setState(() {});
     });
 
@@ -138,38 +142,97 @@ class _FrontPageState extends State<FrontPage> {
     );
   }
 
-  // Called when the user submits a search
-  Future<void> _onSearch(String query) async {
-    if (query.trim().isEmpty) {
-      _snack('Type a market, product, or suburb to search');
-      return;
-    }
-    // TODO: hook this to Firestore or geocoding
-    // For now, just acknowledge and keep keyboard behavior nice
-    FocusScope.of(context).unfocus();
-    _snack('Searching for: "$query"');
-  }
+  // Opens the bottom-sheet "Search" popup
+  void _openSearchSheet() {
+    final distanceCtrl = TextEditingController(text: _selectedDistanceKm.toStringAsFixed(1));
+    String tempType = _selectedType;
+    final formKey = GlobalKey<FormState>();
 
-  // Optional bottom-sheet filters (placeholder for now)
-  void _openFilters() {
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       showDragHandle: true,
-      builder: (_) => Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: const [
-            Text('Filters (coming soon)',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
-            SizedBox(height: 12),
-            Text('Type • Distance • Open now • Products'),
-            SizedBox(height: 8),
-          ],
-        ),
-      ),
+      builder: (_) {
+        return Padding(
+          padding: EdgeInsets.only(
+            left: 16, right: 16, top: 8,
+            bottom: MediaQuery.of(context).viewInsets.bottom + 16,
+          ),
+          child: Form(
+            key: formKey,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('Search Filters', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 12),
+
+                // Type dropdown
+                DropdownButtonFormField<String>(
+                  value: tempType,
+                  decoration: const InputDecoration(
+                    labelText: 'Type',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: _types
+                      .map((t) => DropdownMenuItem(value: t, child: Text(t)))
+                      .toList(),
+                  onChanged: (v) => tempType = v ?? 'All',
+                ),
+
+                const SizedBox(height: 12),
+
+                // Distance input
+                TextFormField(
+                  controller: distanceCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'Distance (km)',
+                    hintText: 'e.g., 5',
+                    border: OutlineInputBorder(),
+                  ),
+                  validator: (v) {
+                    if (v == null || v.trim().isEmpty) return 'Enter a distance';
+                    final x = double.tryParse(v);
+                    if (x == null || x <= 0) return 'Enter a valid distance (> 0)';
+                    return null;
+                  },
+                ),
+
+                const SizedBox(height: 16),
+
+                // Search button
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    icon: const Icon(Icons.search),
+                    label: const Text('Search'),
+                    onPressed: () {
+                      if (!formKey.currentState!.validate()) return;
+
+                      final parsed = double.parse(distanceCtrl.text.trim());
+                      setState(() {
+                        _selectedType = tempType;
+                        _selectedDistanceKm = parsed;
+                      });
+
+                      Navigator.pop(context); // close sheet
+
+                      // TODO: hook this to Firestore queries/geospatial filtering
+                      _snack('Searching: type=$_selectedType, distance=${_selectedDistanceKm.toStringAsFixed(1)} km');
+                    },
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
+
+  // Also open the sheet when user submits from the bottom text field
+  Future<void> _onSearchSubmit(String _) async => _openSearchSheet();
 
   @override
   Widget build(BuildContext context) {
@@ -188,7 +251,6 @@ class _FrontPageState extends State<FrontPage> {
               initialCenter: _center,
               initialZoom: 13,
               onMapEvent: (evt) {
-                // If user pans/zooms manually, stop following
                 if (evt is MapEventMoveEnd || evt is MapEventFlingAnimationEnd) {
                   if (_following) setState(() => _following = false);
                 }
@@ -203,10 +265,10 @@ class _FrontPageState extends State<FrontPage> {
             ],
           ),
 
-          // Right-side map controls
+          // Right-side controls (shifted up to leave space for bottom bar)
           Positioned(
             right: 16,
-            bottom: 92, // leave space for the bottom search bar
+            bottom: 92,
             child: Column(
               children: [
                 FloatingActionButton(
@@ -214,9 +276,7 @@ class _FrontPageState extends State<FrontPage> {
                   onPressed: () async {
                     try {
                       final pos = await Geolocator.getCurrentPosition(
-                        locationSettings: const LocationSettings(
-                          accuracy: LocationAccuracy.medium,
-                        ),
+                        locationSettings: const LocationSettings(accuracy: LocationAccuracy.medium),
                       );
                       final me = LatLng(pos.latitude, pos.longitude);
                       setState(() {
@@ -242,39 +302,6 @@ class _FrontPageState extends State<FrontPage> {
         ],
       ),
 
-      // Bottom search bar
-      bottomNavigationBar: SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-          child: Material(
-            elevation: 6,
-            borderRadius: BorderRadius.circular(16),
-            child: Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _searchCtrl,
-                    textInputAction: TextInputAction.search,
-                    onSubmitted: _onSearch,
-                    decoration: const InputDecoration(
-                      hintText: 'Search markets, vendors, products',
-                      border: InputBorder.none,
-                      contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                      prefixIcon: Icon(Icons.search),
-                    ),
-                  ),
-                ),
-                IconButton(
-                  tooltip: 'Filters',
-                  onPressed: _openFilters,
-                  icon: const Icon(Icons.tune),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
     );
   }
 }
