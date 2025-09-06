@@ -231,7 +231,7 @@ class _FrontPageState extends State<FrontPage> {
     );
   }
 
-  // Also open the sheet when user submits from the bottom text field
+  // Also open the sheet when user submits from the search field
   Future<void> _onSearchSubmit(String _) async => _openSearchSheet();
 
   @override
@@ -242,9 +242,10 @@ class _FrontPageState extends State<FrontPage> {
     ];
 
     return Scaffold(
-      appBar: AppBar(title: const Text('My Market – Nearby')),
+
       body: Stack(
         children: [
+          // Map
           FlutterMap(
             mapController: _map,
             options: MapOptions(
@@ -265,10 +266,43 @@ class _FrontPageState extends State<FrontPage> {
             ],
           ),
 
-          // Right-side controls (shifted up to leave space for bottom bar)
+          // TOP SEARCH BAR (overlay)
+          Positioned(
+            left: 16,
+            right: 16,
+            top: 16 + MediaQuery.of(context).padding.top, // below status bar
+            child: Material(
+              elevation: 6,
+              borderRadius: BorderRadius.circular(16),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _searchCtrl,
+                      textInputAction: TextInputAction.search,
+                      onSubmitted: _onSearchSubmit,
+                      decoration: const InputDecoration(
+                        hintText: 'Search Markets',
+                        border: InputBorder.none,
+                        contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                        prefixIcon: Icon(Icons.search),
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Filters',
+                    onPressed: _openSearchSheet,
+                    icon: const Icon(Icons.tune),
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+          // Right-side controls
           Positioned(
             right: 16,
-            bottom: 92,
+            bottom: 24,
             child: Column(
               children: [
                 FloatingActionButton(
@@ -301,7 +335,6 @@ class _FrontPageState extends State<FrontPage> {
           ),
         ],
       ),
-
     );
   }
 }

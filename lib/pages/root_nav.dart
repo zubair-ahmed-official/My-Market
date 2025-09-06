@@ -1,10 +1,9 @@
 import 'package:flutter/material.dart';
-import 'package:firebase_auth/firebase_auth.dart';
-
-import 'front_page.dart'; // your map page
-// (Create simple placeholders if you don't have these yet.)
-// import 'home_page.dart';
-// import 'profile_page.dart';
+import 'package:my_market/pages/profile_page.dart';
+import 'package:my_market/pages/saved_markets_page.dart';
+import 'home_page.dart';
+import 'front_page.dart';
+import 'market_listings_page.dart';
 
 class RootNav extends StatefulWidget {
   const RootNav({super.key});
@@ -14,40 +13,89 @@ class RootNav extends StatefulWidget {
 }
 
 class _RootNavState extends State<RootNav> {
-  // Order matches your design: Home (left), Map (center), Profile (right)
-  int _index = 1; // start on Map
-  final _pages = const [
-    //HomePage(),
+  int _currentIndex = 0;
+  final Color _brand = const Color(0xFF8BC34A);
+
+  // Pages (no Scaffold inside, only the body part)
+  final List<Widget> _pages = const [
+    HomePage(),
     FrontPage(),
-    FrontPage(),
-    // your existing map page
-    //ProfilePage(),
+    ProfilePage(),
   ];
+
+  void _openMenu() {
+    showModalBottomSheet(
+      context: context,
+      showDragHandle: true,
+      builder: (_) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.store),
+              title: const Text('Market Listings'),
+              onTap: () {
+                Navigator.pop(context);
+                Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const MarketListingsPage()),
+                );
+                // setState(() => _currentIndex = 2); // go to listings tab
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.bookmark),
+              title: const Text('Saved Places'),
+              onTap: () {
+                Navigator.pop(context);
+                Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const SavedMarketsPage()),
+                );
+              },
+            ),
+            const ListTile(
+              leading: Icon(Icons.notifications),
+              title: Text('Notifications'),
+            ),
+            const ListTile(
+              leading: Icon(Icons.settings),
+              title: Text('Settings'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      // Body keeps state per tab
-      body: IndexedStack(index: _index, children: _pages),
-
-      // Always-visible bottom nav
-      bottomNavigationBar: SafeArea(
-        top: false,
-        child: BottomNavigationBar(
-          currentIndex: _index,
-          onTap: (i) => setState(() => _index = i),
-          backgroundColor: const Color(0xFF8BC34A), // green like the mock
-          selectedItemColor: Colors.white,
-          unselectedItemColor: Colors.white70,
-          showSelectedLabels: false,
-          showUnselectedLabels: false,
-          type: BottomNavigationBarType.fixed,
-          items: const [
-            BottomNavigationBarItem(icon: Icon(Icons.home_rounded), label: 'Home'),
-            BottomNavigationBarItem(icon: Icon(Icons.place_rounded), label: 'Map'),
-            BottomNavigationBarItem(icon: Icon(Icons.person_rounded), label: 'Profile'),
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        elevation: 0,
+        title: Row(
+          children: [
+            Text('My', style: TextStyle(color: _brand, fontWeight: FontWeight.w800, fontSize: 24)),
+            Text('Market', style: TextStyle(color: _brand, fontWeight: FontWeight.w800, fontSize: 24)),
           ],
         ),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.menu_rounded, size: 28, color: Color(0xFF6FB23A)),
+            onPressed: _openMenu,
+          ),
+        ],
+      ),
+      body: _pages[_currentIndex],
+      bottomNavigationBar: BottomNavigationBar(
+        backgroundColor: Colors.lightGreen,
+        currentIndex: _currentIndex,
+        selectedItemColor: Colors.white,
+        onTap: (index) => setState(() => _currentIndex = index),
+        items: const [
+          BottomNavigationBarItem(icon: Icon(Icons.home), label: "Home"),
+          BottomNavigationBarItem(icon: Icon(Icons.location_on), label: "Map"),
+          BottomNavigationBarItem(icon: Icon(Icons.person), label: "Profile"),
+        ],
       ),
     );
   }
