@@ -4,6 +4,7 @@ import 'package:my_market/pages/saved_markets_page.dart';
 import 'home_page.dart';
 import 'front_page.dart';
 import 'market_listings_page.dart';
+import 'notifications_page.dart';
 
 class RootNav extends StatefulWidget {
   const RootNav({super.key});
@@ -52,10 +53,17 @@ class _RootNavState extends State<RootNav> {
                 );
               },
             ),
-            const ListTile(
-              leading: Icon(Icons.notifications),
-              title: Text('Notifications'),
+            ListTile(
+              leading: const Icon(Icons.notifications),
+              title: const Text('Notifications'),
+              onTap: () {
+                Navigator.pop(context); // close the menu
+                Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const NotificationsPage()),
+                );
+              },
             ),
+
             const ListTile(
               leading: Icon(Icons.settings),
               title: Text('Settings'),
