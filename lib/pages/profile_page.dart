@@ -60,8 +60,8 @@ class _ProfilePageState extends State<ProfilePage> {
 
   @override
   Widget build(BuildContext context) {
-    final name = _user?.displayName ?? 'John Doe';
-    final email = _user?.email ?? 'john@example.com';
+    final name = _user?.displayName ?? 'Unknown';
+    final email = _user?.email ?? 'unknown';
 
     return Scaffold(
       backgroundColor: Colors.white,

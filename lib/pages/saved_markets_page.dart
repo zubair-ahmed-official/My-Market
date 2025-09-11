@@ -1,48 +1,21 @@
 // lib/pages/saved_markets_page.dart
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
-import 'package:latlong2/latlong.dart';
 
-import 'market_details_page.dart'; // <-- details page
+import '../data/market.dart';
+import '../data/market_repository.dart';
+import 'market_details_page.dart';
 
 class SavedMarketsPage extends StatelessWidget {
   const SavedMarketsPage({super.key});
 
   Color get _brand => const Color(0xFF8BC34A);
-
-  // TODO: Replace with Firestore (user-specific saved markets)
-  final List<_SavedMarket> _saved = const [
-    _SavedMarket(
-      name: 'Night Market',
-      imageUrl:
-      'https://images.unsplash.com/photo-1520986606214-8b456906c813?auto=format&fit=crop&w=1200&q=60',
-      rating: 4,
-    ),
-  ];
-
-  void _openDetails(BuildContext context, _SavedMarket m) {
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => MarketDetailsPage(
-          name: m.name,
-          subtitle: 'Featured Vendor',
-          description:
-          'This is a placeholder description for ${m.name}. Replace with real data from Firestore.',
-          openNow: true,
-          hoursText: '9am to 4pm',
-          rating: m.rating.toDouble(),
-          location: const LatLng(-42.8821, 147.3272),
-          images: [
-            m.imageUrl,
-            'https://images.unsplash.com/photo-1556767576-5ec41e3239ec?auto=format&fit=crop&w=1200&q=60',
-            'https://images.unsplash.com/photo-1520986606214-8b456906c813?auto=format&fit=crop&w=1200&q=60',
-          ],
-        ),
-      ),
-    );
-  }
+  MarketRepository get _repo => MarketRepository();
 
   @override
   Widget build(BuildContext context) {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+
     return Scaffold(
       backgroundColor: Colors.white,
 
@@ -51,7 +24,7 @@ class SavedMarketsPage extends StatelessWidget {
         elevation: 0,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back, color: Colors.black),
-          onPressed: () => Navigator.pop(context), // <-- Back button
+          onPressed: () => Navigator.pop(context),
         ),
         title: Text(
           'Saved Places',
@@ -63,43 +36,95 @@ class SavedMarketsPage extends StatelessWidget {
         ),
       ),
 
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
-        children: [
-          // Market cards
-          ..._saved.map(
-                (m) => _SavedMarketCard(
-              market: m,
-              accent: _brand,
-              onTap: () => _openDetails(context, m),
-            ),
-          ),
-        ],
+      body: uid == null
+          ? const Center(child: Text('Please log in to see saved places.'))
+          : StreamBuilder<List<String>>(
+        stream: _repo.streamSavedIds(uid),
+        builder: (context, idSnap) {
+          if (idSnap.connectionState == ConnectionState.waiting) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          final ids = idSnap.data ?? const <String>[];
+          if (ids.isEmpty) return const _EmptySavedState();
+
+          return FutureBuilder<List<Market>>(
+            future: _repo.fetchByIds(ids),
+            builder: (context, mSnap) {
+              if (mSnap.connectionState == ConnectionState.waiting) {
+                return const Center(child: CircularProgressIndicator());
+              }
+              final markets = mSnap.data ?? const <Market>[];
+              if (markets.isEmpty) return const _EmptySavedState();
+
+              return ListView.builder(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+                itemCount: markets.length,
+                itemBuilder: (_, i) {
+                  final m = markets[i];
+                  return _SavedMarketCard(
+                    name: m.name,
+                    imageUrl: m.images.isNotEmpty ? m.images.first : '',
+                    rating: m.rating.round(),
+                    accent: _brand,
+                    onTap: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => MarketDetailsPage(
+                            marketId: m.id,               // ← IMPORTANT
+                            name: m.name,
+                            subtitle: m.subtitle,
+                            description: m.description,
+                            openNow: m.openNow,
+                            hoursText: m.hoursText,
+                            rating: m.rating,
+                            location: m.latLng,
+                            images: m.images,
+                          ),
+                        ),
+                      );
+                    },
+                  );
+                },
+              );
+            },
+          );
+        },
       ),
     );
   }
 }
 
-// --- Model
-class _SavedMarket {
+class _EmptySavedState extends StatelessWidget {
+  const _EmptySavedState();
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24.0),
+        child: Text(
+          'No saved markets yet.\nTap the bookmark on a market to save it here.',
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 16, color: Colors.black.withOpacity(.7)),
+        ),
+      ),
+    );
+  }
+}
+
+/// --- UI card (keeps your existing look) ---
+class _SavedMarketCard extends StatelessWidget {
   final String name;
   final String imageUrl;
   final int rating;
-  const _SavedMarket({
-    required this.name,
-    required this.imageUrl,
-    required this.rating,
-  });
-}
-
-// --- UI widget
-class _SavedMarketCard extends StatelessWidget {
-  final _SavedMarket market;
   final Color accent;
   final VoidCallback? onTap;
 
   const _SavedMarketCard({
-    required this.market,
+    required this.name,
+    required this.imageUrl,
+    required this.rating,
     required this.accent,
     this.onTap,
   });
@@ -121,19 +146,29 @@ class _SavedMarketCard extends StatelessWidget {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            // Image
             ClipRRect(
               borderRadius: const BorderRadius.only(
                 topLeft: Radius.circular(12),
                 bottomLeft: Radius.circular(12),
               ),
-              child: Image.network(
-                market.imageUrl,
+              child: imageUrl.isEmpty
+                  ? Container(
+                width: 120,
+                height: 120,
+                color: Colors.grey.shade200,
+                child: const Icon(Icons.store, size: 32),
+              )
+                  : Image.network(
+                imageUrl,
                 width: 120,
                 height: 120,
                 fit: BoxFit.cover,
               ),
             ),
             const SizedBox(width: 12),
+
+            // Details
             Expanded(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(0, 12, 0, 12),
@@ -141,7 +176,7 @@ class _SavedMarketCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      market.name,
+                      name,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
@@ -154,7 +189,7 @@ class _SavedMarketCard extends StatelessWidget {
                       children: List.generate(
                         5,
                             (i) => Icon(
-                          i < market.rating ? Icons.star : Icons.star_border,
+                          i < rating ? Icons.star : Icons.star_border,
                           size: 16,
                           color: const Color(0xFFFFC107),
                         ),
@@ -164,6 +199,8 @@ class _SavedMarketCard extends StatelessWidget {
                 ),
               ),
             ),
+
+            // Bookmark icon (static display)
             Padding(
               padding: const EdgeInsets.all(12.0),
               child: Icon(Icons.bookmark, color: accent),

@@ -1,5 +1,9 @@
+// lib/pages/home_page.dart
 import 'package:flutter/material.dart';
 
+import '../data/market.dart';
+import '../data/market_repository.dart';
+import 'market_details_page.dart';
 import 'market_listings_page.dart';
 
 class HomePage extends StatefulWidget {
@@ -11,18 +15,10 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   final TextEditingController _searchCtrl = TextEditingController();
-  String _activeFilter = 'featured'; // 'featured' is default
-  Color get _brand => const Color(0xFF8BC34A); // green
+  final MarketRepository _repo = MarketRepository();
 
-  // TODO: Replace with Firestore data
-  final List<_Market> _featured = const [
-
-    _Market('Night Market',
-        'https://images.unsplash.com/photo-1520986606214-8b456906c813?auto=format&fit=crop&w=1200&q=60', 4),
-    _Market('Local Lentils',
-        'https://images.unsplash.com/photo-1526318472351-c75fcf070305?auto=format&fit=crop&w=1200&q=60', 4),
-
-  ];
+  String _activeFilter = 'featured'; // 'featured' | 'open' | 'near'
+  Color get _brand => const Color(0xFF8BC34A);
 
   @override
   void dispose() {
@@ -30,19 +26,17 @@ class _HomePageState extends State<HomePage> {
     super.dispose();
   }
 
-
-
   void _submitSearch(String q) {
     FocusScope.of(context).unfocus();
-    // TODO: hook to Firestore query / geocoding
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Search: "$q"')));
+    // TODO: hook this to a Firestore name/keyword query
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text('Search: "$q"')));
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.white,
-
 
       body: CustomScrollView(
         slivers: [
@@ -60,8 +54,10 @@ class _HomePageState extends State<HomePage> {
                   decoration: InputDecoration(
                     hintText: 'Search Markets',
                     border: InputBorder.none,
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                    prefixIcon: const Icon(Icons.search, color: Colors.black54),
+                    contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 16, vertical: 14),
+                    prefixIcon:
+                    const Icon(Icons.search, color: Colors.black54),
                     suffixIcon: IconButton(
                       icon: Icon(Icons.search, color: _brand),
                       onPressed: () => _submitSearch(_searchCtrl.text),
@@ -106,39 +102,93 @@ class _HomePageState extends State<HomePage> {
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
               child: Text(
                 'Featured Market',
-                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: _brand),
+                style: TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w800,
+                    color: _brand),
               ),
             ),
           ),
 
-          // GRID of featured markets (2 columns)
-          SliverPadding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            sliver: SliverGrid( // <-- use 'sliver:' not 'child:'
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 2,
-                mainAxisSpacing: 12,
-                crossAxisSpacing: 12,
-                childAspectRatio: 3 / 2,
-              ),
-              delegate: SliverChildBuilderDelegate(
-                    (context, index) {
-                  final m = _featured[index];
-                  return _MarketCard(market: m, accent: _brand);
-                },
-                childCount: _featured.length,
-              ),
-            ),
+          // GRID of featured markets from Firestore
+          StreamBuilder<List<Market>>(
+            stream: _repo.streamFeatured(limit: 20),
+            builder: (context, snap) {
+              if (snap.connectionState == ConnectionState.waiting) {
+                return const SliverToBoxAdapter(
+                  child: Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Center(child: CircularProgressIndicator()),
+                  ),
+                );
+              }
+              final items = snap.data ?? const <Market>[];
+              if (items.isEmpty) {
+                return const SliverToBoxAdapter(
+                  child: Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Text('No featured markets yet.'),
+                  ),
+                );
+              }
+
+              return SliverPadding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                sliver: SliverGrid(
+                  gridDelegate:
+                  const SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 2,
+                    mainAxisSpacing: 12,
+                    crossAxisSpacing: 12,
+                    childAspectRatio: 3 / 2,
+                  ),
+                  delegate: SliverChildBuilderDelegate(
+                        (context, index) {
+                      final m = items[index];
+                      return _MarketCard(
+                        market: m,
+                        accent: _brand,
+                        onTap: () {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) => MarketDetailsPage(
+                                    marketId: m.id, // pass Firestore doc id
+                                    name: m.name,
+                                    subtitle: m.subtitle,
+                                    description: m.description,
+                                    openNow: m.openNow,
+                                    hoursText: m.hoursText,
+                                    rating: m.rating,
+                                    location: m.latLng,
+                                    images: m.images,
+                                  ),
+                                ),
+                              );
+                            },
+                          );
+                        },
+                    childCount: items.length,
+                  ),
+                ),
+              );
+            },
           ),
 
-          // "See all" link
+          // "See all" link → Market Listings
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
               child: Align(
                 alignment: Alignment.centerLeft,
                 child: TextButton.icon(
-                  onPressed: () {/* TODO: navigate to all markets */},
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => const MarketListingsPage(),
+                      ),
+                    );
+                  },
                   icon: const Icon(Icons.arrow_right_alt_rounded),
                   label: const Text('See all Markets'),
                   style: TextButton.styleFrom(foregroundColor: _brand),
@@ -152,14 +202,18 @@ class _HomePageState extends State<HomePage> {
   }
 
   // pill buttons
-  Widget _chipButton({required String label, required bool active, required VoidCallback onTap}) {
+  Widget _chipButton({
+    required String label,
+    required bool active,
+    required VoidCallback onTap,
+  }) {
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(24),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         decoration: BoxDecoration(
-          color: active ? _brand.withValues(alpha: .12) : Colors.white, // <- withValues
+          color: active ? _brand.withOpacity(.12) : Colors.white,
           borderRadius: BorderRadius.circular(24),
           border: Border.all(color: _brand),
         ),
@@ -175,60 +229,84 @@ class _HomePageState extends State<HomePage> {
   }
 }
 
-// --- Simple models & cards (replace with Firestore later) ---
-
-class _Market {
-  final String name;
-  final String imageUrl;
-  final int stars; // 0-5
-  const _Market(this.name, this.imageUrl, this.stars);
-}
-
+/// --- Card for a Firestore Market ---
 class _MarketCard extends StatelessWidget {
-  final _Market market;
+  final Market market;
   final Color accent;
-  const _MarketCard({required this.market, required this.accent});
+  final VoidCallback? onTap;
+
+  const _MarketCard({
+    required this.market,
+    required this.accent,
+    this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: accent.withValues(alpha: .5)), // <- withValues
-        boxShadow: const [BoxShadow(color: Color(0x11000000), blurRadius: 6, offset: Offset(0, 2))],
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: Image.network(market.imageUrl, fit: BoxFit.cover, width: double.infinity),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(market.name,
+    final img = (market.images.isNotEmpty) ? market.images.first : null;
+
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(14),
+      child: Container(
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: accent.withOpacity(.5)),
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x11000000),
+              blurRadius: 6,
+              offset: Offset(0, 2),
+            )
+          ],
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: img == null
+                  ? Container(
+                color: Colors.grey.shade200,
+                child: const Center(child: Icon(Icons.store, size: 32)),
+              )
+                  : Image.network(
+                img,
+                fit: BoxFit.cover,
+                width: double.infinity,
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    market.name,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
-                const SizedBox(height: 4),
-                Row(
-                  children: List.generate(
-                    5,
-                        (i) => Icon(
-                      i < market.stars ? Icons.star : Icons.star_border,
-                      size: 14,
-                      color: const Color(0xFFFFC107),
+                    style: const TextStyle(
+                        fontSize: 14, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: List.generate(
+                      5,
+                          (i) => Icon(
+                        i < market.rating.round()
+                            ? Icons.star
+                            : Icons.star_border,
+                        size: 14,
+                        color: const Color(0xFFFFC107),
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

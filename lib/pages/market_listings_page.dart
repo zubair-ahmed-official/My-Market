@@ -1,43 +1,15 @@
+// lib/pages/market_listings_page.dart
 import 'package:flutter/material.dart';
 
-import 'home_page.dart';
+import '../data/market.dart';
+import '../data/market_repository.dart';
+import 'market_details_page.dart';
 
 class MarketListingsPage extends StatelessWidget {
   const MarketListingsPage({super.key});
 
   Color get _brand => const Color(0xFF8BC34A);
-
-  // TODO: replace with Firestore data
-  List<_MarketListItem> get _items => const [
-    _MarketListItem(
-      name: 'Frankie Local Lentils',
-      imageUrl:
-      'https://images.unsplash.com/photo-1526318472351-c75fcf070305?auto=format&fit=crop&w=1200&q=60',
-      rating: 4,
-      description: 'market description/\nproduct description',
-    ),
-    _MarketListItem(
-      name: 'Frankie Local Lentils',
-      imageUrl:
-      'https://images.unsplash.com/photo-1526318472351-c75fcf070305?auto=format&fit=crop&w=1200&q=60',
-      rating: 4,
-      description: 'market description/\nproduct description',
-    ),
-    _MarketListItem(
-      name: 'Frankie Local Lentils',
-      imageUrl:
-      'https://images.unsplash.com/photo-1526318472351-c75fcf070305?auto=format&fit=crop&w=1200&q=60',
-      rating: 4,
-      description: 'market description/\nproduct description',
-    ),
-    _MarketListItem(
-      name: 'Night Market',
-      imageUrl:
-      'https://images.unsplash.com/photo-1520986606214-8b456906c813?auto=format&fit=crop&w=1200&q=60',
-      rating: 4,
-      description: 'market description/\nproduct description',
-    ),
-  ];
+  MarketRepository get _repo => MarketRepository();
 
   @override
   Widget build(BuildContext context) {
@@ -49,7 +21,7 @@ class MarketListingsPage extends StatelessWidget {
         elevation: 0,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back, color: Colors.black),
-          onPressed: () => Navigator.pop(context), // <-- Back button
+          onPressed: () => Navigator.pop(context), // Back button
         ),
         title: Text(
           'Market Listings',
@@ -61,16 +33,45 @@ class MarketListingsPage extends StatelessWidget {
         ),
       ),
 
-      body: ListView.separated(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-        itemCount: _items.length,
-        separatorBuilder: (_, __) => const SizedBox(height: 14),
-        itemBuilder: (context, i) {
-          final m = _items[i];
-          return _MarketRow(
-            item: m,
-            onTap: () {
-              // TODO: Navigate to Market Details page
+      body: StreamBuilder<List<Market>>(
+        stream: _repo.streamAll(), // live list from Firestore
+        builder: (context, snap) {
+          if (snap.connectionState == ConnectionState.waiting) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          final items = snap.data ?? const <Market>[];
+          if (items.isEmpty) {
+            return const Center(child: Text('No markets found.'));
+          }
+
+          return ListView.separated(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+            itemCount: items.length,
+            separatorBuilder: (_, __) => const SizedBox(height: 14),
+            itemBuilder: (context, i) {
+              final m = items[i];
+              return _MarketRow(
+                market: m,
+                onTap: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => MarketDetailsPage(
+                        marketId: m.id,
+                        name: m.name,
+                        subtitle: m.subtitle,
+                        description: m.description,
+                        openNow: m.openNow,
+                        hoursText: m.hoursText,
+                        rating: m.rating,
+                        location: m.latLng,
+                        images: m.images,
+                      ),
+                    ),
+                  );
+                },
+
+              );
             },
           );
         },
@@ -79,27 +80,16 @@ class MarketListingsPage extends StatelessWidget {
   }
 }
 
-/// --- UI widgets & models ---
-class _MarketListItem {
-  final String name;
-  final String imageUrl;
-  final int rating; // 0..5
-  final String description;
-  const _MarketListItem({
-    required this.name,
-    required this.imageUrl,
-    required this.rating,
-    required this.description,
-  });
-}
-
+/// --- Row widget bound to Firestore Market model ---
 class _MarketRow extends StatelessWidget {
-  final _MarketListItem item;
+  final Market market;
   final VoidCallback? onTap;
-  const _MarketRow({required this.item, this.onTap});
+  const _MarketRow({required this.market, this.onTap});
 
   @override
   Widget build(BuildContext context) {
+    final img = (market.images.isNotEmpty) ? market.images.first : null;
+
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(12),
@@ -109,8 +99,15 @@ class _MarketRow extends StatelessWidget {
           // image
           ClipRRect(
             borderRadius: BorderRadius.circular(12),
-            child: Image.network(
-              item.imageUrl,
+            child: img == null
+                ? Container(
+              width: 120,
+              height: 120,
+              color: Colors.grey.shade200,
+              child: const Icon(Icons.store, size: 32),
+            )
+                : Image.network(
+              img,
               width: 120,
               height: 120,
               fit: BoxFit.cover,
@@ -125,17 +122,23 @@ class _MarketRow extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(item.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                          fontSize: 18, fontWeight: FontWeight.w800)),
+                  Text(
+                    market.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
                   const SizedBox(height: 6),
                   Row(
                     children: List.generate(
                       5,
                           (i) => Icon(
-                        i < item.rating ? Icons.star : Icons.star_border,
+                        i < market.rating.round()
+                            ? Icons.star
+                            : Icons.star_border,
                         size: 18,
                         color: const Color(0xFFFFC107),
                       ),
@@ -143,11 +146,16 @@ class _MarketRow extends StatelessWidget {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    item.description,
+                    market.description.isEmpty
+                        ? 'No description'
+                        : market.description,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                        fontSize: 14,
-                        color: Colors.black87,
-                        height: 1.25),
+                      fontSize: 14,
+                      color: Colors.black87,
+                      height: 1.25,
+                    ),
                   ),
                 ],
               ),

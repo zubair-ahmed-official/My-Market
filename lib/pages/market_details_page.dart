@@ -1,20 +1,25 @@
+// lib/pages/market_details_page.dart
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 class MarketDetailsPage extends StatefulWidget {
+  final String marketId;        // Firestore doc id
   final String name;
-  final String subtitle;        // e.g., "Fresh Baked"
-  final String description;     // long text
+  final String subtitle;
+  final String description;
   final bool openNow;
-  final String hoursText;       // e.g., "9am to 4pm"
+  final String hoursText;
   final double rating;          // 0..5
-  final LatLng location;        // map location
-  final List<String> images;    // gallery
+  final LatLng location;
+  final List<String> images;
 
   const MarketDetailsPage({
     super.key,
+    required this.marketId,
     required this.name,
     required this.subtitle,
     required this.description,
@@ -33,7 +38,6 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
   final Color _brand = const Color(0xFF8BC34A);
   final PageController _pageCtrl = PageController();
   int _page = 0;
-  bool _saved = false;
 
   @override
   void dispose() {
@@ -41,12 +45,57 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
     super.dispose();
   }
 
+  // --- Firestore refs/helpers ---
+  String? get _uid => FirebaseAuth.instance.currentUser?.uid;
+
+  DocumentReference<Map<String, dynamic>>? get _savedDocRef {
+    final uid = _uid;
+    if (uid == null) return null;
+    return FirebaseFirestore.instance
+        .collection('users').doc(uid)
+        .collection('saved').doc(widget.marketId);
+  }
+
+  Stream<bool> _savedStream() {
+    final ref = _savedDocRef;
+    if (ref == null) return Stream<bool>.value(false); // <-- removed `const`
+    return ref.snapshots().map((snap) => snap.exists);
+  }
+
+  Future<void> _toggleSaved(bool save) async {
+    final ref = _savedDocRef;
+    if (ref == null) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please log in to save markets.')),
+      );
+      return;
+    }
+    try {
+      if (save) {
+        await ref.set({
+          'saved': true,
+          'savedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+      } else {
+        await ref.delete();
+      }
+    } catch (e) {
+      if (!mounted) return; // <-- guard context after await
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Could not update saved state: $e')));
+    }
+  }
+
   Future<void> _openDirections() async {
     final lat = widget.location.latitude;
     final lng = widget.location.longitude;
     final uri = Uri.parse('https://www.google.com/maps/dir/?api=1&destination=$lat,$lng');
-    if (await canLaunchUrl(uri)) {
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    if (!ok && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not open Maps.')),
+      );
     }
   }
 
@@ -64,6 +113,7 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.white,
+
       appBar: AppBar(
         backgroundColor: Colors.white,
         elevation: 0,
@@ -75,14 +125,22 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
           ],
         ),
         actions: [
-          IconButton(
-            tooltip: _saved ? 'Saved' : 'Save',
-            onPressed: () => setState(() => _saved = !_saved),
-            icon: Icon(_saved ? Icons.bookmark : Icons.bookmark_border, color: _brand),
+          // Live saved toggle in AppBar
+          StreamBuilder<bool>(
+            stream: _savedStream(),
+            builder: (context, snap) {
+              final saved = snap.data ?? false;
+              return IconButton(
+                tooltip: saved ? 'Saved' : 'Save',
+                onPressed: () => _toggleSaved(!saved),
+                icon: Icon(saved ? Icons.bookmark : Icons.bookmark_border, color: _brand),
+              );
+            },
           ),
           const SizedBox(width: 8),
         ],
       ),
+
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
         children: [
@@ -109,7 +167,7 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
                 width: 8,
                 height: 8,
                 decoration: BoxDecoration(
-                  color: i == _page ? _brand : _brand.withValues(alpha: .35),
+                  color: i == _page ? _brand : _brand.withValues(alpha: .35), // <-- withValues
                   shape: BoxShape.circle,
                 ),
               ),
@@ -121,12 +179,17 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
           Center(
             child: Column(
               children: [
-                Text(widget.name,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900, color: _brand)),
+                Text(
+                  widget.name,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900, color: _brand),
+                ),
                 const SizedBox(height: 4),
-                Text(widget.subtitle,
-                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: Colors.black87)),
+                const SizedBox(height: 4),
+                Text(
+                  widget.subtitle,
+                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: Colors.black87),
+                ),
                 const SizedBox(height: 8),
                 if (widget.openNow)
                   Container(
@@ -204,23 +267,29 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
           const SizedBox(height: 16),
 
           // --- Actions grid (2 x 2) ---
-          GridView(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 2, mainAxisSpacing: 12, crossAxisSpacing: 12, childAspectRatio: 3.8,
-            ),
-            children: [
-              _actionButton(icon: Icons.near_me, label: 'Directions', onTap: _openDirections),
-              _actionButton(
-                icon: _saved ? Icons.bookmark : Icons.bookmark_border,
-                label: 'Saved Places',
-                onTap: () => setState(() => _saved = !_saved),
-                active: _saved,
-              ),
-              _actionButton(icon: Icons.share, label: 'Share', onTap: _share),
-              _actionButton(icon: Icons.rate_review, label: 'Write a Review', onTap: _writeReview),
-            ],
+          StreamBuilder<bool>(
+            stream: _savedStream(),
+            builder: (context, snap) {
+              final saved = snap.data ?? false;
+              return GridView(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 2, mainAxisSpacing: 12, crossAxisSpacing: 12, childAspectRatio: 3.8,
+                ),
+                children: [
+                  _actionButton(icon: Icons.near_me, label: 'Directions', onTap: _openDirections),
+                  _actionButton(
+                    icon: saved ? Icons.bookmark : Icons.bookmark_border,
+                    label: 'Saved Places',
+                    onTap: () => _toggleSaved(!saved),
+                    active: saved,
+                  ),
+                  _actionButton(icon: Icons.share, label: 'Share', onTap: _share),
+                  _actionButton(icon: Icons.rate_review, label: 'Write a Review', onTap: _writeReview),
+                ],
+              );
+            },
           ),
         ],
       ),
@@ -239,7 +308,7 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
         side: BorderSide(color: _brand),
         foregroundColor: Colors.black87,
         padding: const EdgeInsets.symmetric(horizontal: 12),
-        backgroundColor: active ? _brand.withValues(alpha: .10) : Colors.white,
+        backgroundColor: active ? _brand.withValues(alpha: .10) : Colors.white, // <-- withValues
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
       icon: Icon(icon, color: _brand),

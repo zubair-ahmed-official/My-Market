@@ -1,3 +1,4 @@
+// lib/pages/front_page.dart
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -21,10 +22,9 @@ class _FrontPageState extends State<FrontPage> {
   StreamSubscription<Position>? _posSub;
   StreamSubscription<ServiceStatus>? _serviceSub;
 
-  // --- Simple filter state (to wire into Firestore later) ---
+  // --- Filters ---
   String _selectedType = 'All';
   double _selectedDistanceKm = 5.0;
-
   final List<String> _types = const ['All', 'Farmers', 'Flea', 'Night', 'Organic'];
 
   @override
@@ -90,17 +90,21 @@ class _FrontPageState extends State<FrontPage> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
-  // Placeholder market pins near the user
+  // --- Dummy markers (replace with Firestore markets) ---
   List<Marker> get _marketMarkers {
     final base = _me ?? _center;
     return [
       Marker(
         point: LatLng(base.latitude + 0.0015, base.longitude + 0.001),
-        width: 44, height: 44, child: _pin('Market A'),
+        width: 44,
+        height: 44,
+        child: _pin('Market A'),
       ),
       Marker(
         point: LatLng(base.latitude - 0.001, base.longitude - 0.0015),
-        width: 44, height: 44, child: _pin('Market B'),
+        width: 44,
+        height: 44,
+        child: _pin('Market B'),
       ),
     ];
   }
@@ -142,7 +146,7 @@ class _FrontPageState extends State<FrontPage> {
     );
   }
 
-  // Opens the bottom-sheet "Search" popup
+  // --- Search / Filters popup ---
   void _openSearchSheet() {
     final distanceCtrl = TextEditingController(text: _selectedDistanceKm.toStringAsFixed(1));
     String tempType = _selectedType;
@@ -155,7 +159,9 @@ class _FrontPageState extends State<FrontPage> {
       builder: (_) {
         return Padding(
           padding: EdgeInsets.only(
-            left: 16, right: 16, top: 8,
+            left: 16,
+            right: 16,
+            top: 8,
             bottom: MediaQuery.of(context).viewInsets.bottom + 16,
           ),
           child: Form(
@@ -163,10 +169,11 @@ class _FrontPageState extends State<FrontPage> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Text('Search Filters', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+                const Text(
+                  'Search Filters',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+                ),
                 const SizedBox(height: 12),
-
-                // Type dropdown
                 DropdownButtonFormField<String>(
                   value: tempType,
                   decoration: const InputDecoration(
@@ -178,10 +185,7 @@ class _FrontPageState extends State<FrontPage> {
                       .toList(),
                   onChanged: (v) => tempType = v ?? 'All',
                 ),
-
                 const SizedBox(height: 12),
-
-                // Distance input
                 TextFormField(
                   controller: distanceCtrl,
                   keyboardType: const TextInputType.numberWithOptions(decimal: true),
@@ -197,10 +201,7 @@ class _FrontPageState extends State<FrontPage> {
                     return null;
                   },
                 ),
-
                 const SizedBox(height: 16),
-
-                // Search button
                 SizedBox(
                   width: double.infinity,
                   child: ElevatedButton.icon(
@@ -215,14 +216,11 @@ class _FrontPageState extends State<FrontPage> {
                         _selectedDistanceKm = parsed;
                       });
 
-                      Navigator.pop(context); // close sheet
-
-                      // TODO: hook this to Firestore queries/geospatial filtering
+                      Navigator.pop(context);
                       _snack('Searching: type=$_selectedType, distance=${_selectedDistanceKm.toStringAsFixed(1)} km');
                     },
                   ),
                 ),
-                const SizedBox(height: 8),
               ],
             ),
           ),
@@ -231,7 +229,6 @@ class _FrontPageState extends State<FrontPage> {
     );
   }
 
-  // Also open the sheet when user submits from the search field
   Future<void> _onSearchSubmit(String _) async => _openSearchSheet();
 
   @override
@@ -242,10 +239,8 @@ class _FrontPageState extends State<FrontPage> {
     ];
 
     return Scaffold(
-
       body: Stack(
         children: [
-          // Map
           FlutterMap(
             mapController: _map,
             options: MapOptions(
@@ -266,11 +261,11 @@ class _FrontPageState extends State<FrontPage> {
             ],
           ),
 
-          // TOP SEARCH BAR (overlay)
+          // Top search bar
           Positioned(
             left: 16,
             right: 16,
-            top: 16 + MediaQuery.of(context).padding.top, // below status bar
+            top: 16 + MediaQuery.of(context).padding.top,
             child: Material(
               elevation: 6,
               borderRadius: BorderRadius.circular(16),
@@ -299,7 +294,7 @@ class _FrontPageState extends State<FrontPage> {
             ),
           ),
 
-          // Right-side controls
+          // Floating controls
           Positioned(
             right: 16,
             bottom: 24,
