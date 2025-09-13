@@ -1,13 +1,15 @@
 // lib/pages/front_page.dart
 import 'dart:async';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 
+import 'market_details_page.dart';
+
 class FrontPage extends StatefulWidget {
   const FrontPage({super.key});
-
   @override
   State<FrontPage> createState() => _FrontPageState();
 }
@@ -22,7 +24,7 @@ class _FrontPageState extends State<FrontPage> {
   StreamSubscription<Position>? _posSub;
   StreamSubscription<ServiceStatus>? _serviceSub;
 
-  // --- Filters ---
+  // Filters
   String _selectedType = 'All';
   double _selectedDistanceKm = 5.0;
   final List<String> _types = const ['All', 'Farmers', 'Flea', 'Night', 'Organic'];
@@ -41,6 +43,7 @@ class _FrontPageState extends State<FrontPage> {
     super.dispose();
   }
 
+  // ---------- Location ----------
   Future<void> _initLocation() async {
     if (!await Geolocator.isLocationServiceEnabled()) {
       _snack('Please enable Location Services (GPS).');
@@ -61,14 +64,11 @@ class _FrontPageState extends State<FrontPage> {
     );
     _me = LatLng(current.latitude, current.longitude);
     _center = _me!;
-    setState(() {});
+    if (mounted) setState(() {});
     _moveTo(_center, zoom: 15.5);
 
     _posSub = Geolocator.getPositionStream(
-      locationSettings: const LocationSettings(
-        accuracy: LocationAccuracy.best,
-        distanceFilter: 5,
-      ),
+      locationSettings: const LocationSettings(accuracy: LocationAccuracy.best, distanceFilter: 5),
     ).listen((pos) {
       _me = LatLng(pos.latitude, pos.longitude);
       if (_following) _moveTo(_me!, zoom: _map.camera.zoom);
@@ -90,64 +90,36 @@ class _FrontPageState extends State<FrontPage> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
-  // --- Dummy markers (replace with Firestore markets) ---
-  List<Marker> get _marketMarkers {
-    final base = _me ?? _center;
-    return [
-      Marker(
-        point: LatLng(base.latitude + 0.0015, base.longitude + 0.001),
-        width: 44,
-        height: 44,
-        child: _pin('Market A'),
-      ),
-      Marker(
-        point: LatLng(base.latitude - 0.001, base.longitude - 0.0015),
-        width: 44,
-        height: 44,
-        child: _pin('Market B'),
-      ),
-    ];
+  // ---------- Firestore: Markets stream ----------
+  Stream<List<_MarketDoc>> _marketsStream() {
+    return FirebaseFirestore.instance.collection('markets').snapshots().map((snap) {
+      return snap.docs.map((d) => _MarketDoc.fromDoc(d)).whereType<_MarketDoc>().toList();
+    });
   }
 
-  Marker? get _meMarker => _me == null
-      ? null
-      : Marker(
-    point: _me!,
-    width: 36,
-    height: 36,
-    child: Container(
-      decoration: BoxDecoration(
-        color: Colors.blue.withOpacity(0.9),
-        shape: BoxShape.circle,
-        boxShadow: const [
-          BoxShadow(color: Colors.black26, blurRadius: 6, offset: Offset(0, 2)),
-        ],
-      ),
-      child: const Center(
-        child: Icon(Icons.person_pin_circle, color: Colors.white, size: 20),
-      ),
-    ),
-  );
+  // Filter client-side (for small to moderate data sets).
+  List<_MarketDoc> _applyFilters(List<_MarketDoc> all) {
+    var list = all;
 
-  Widget _pin(String label) {
-    return Column(
-      children: [
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-          decoration: BoxDecoration(
-            color: Colors.black.withOpacity(0.7),
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Text(label, style: const TextStyle(color: Colors.white, fontSize: 12)),
-        ),
-        const SizedBox(height: 4),
-        const Icon(Icons.location_on, size: 32, color: Colors.red),
-      ],
-    );
+    if (_selectedType != 'All') {
+      list = list.where((m) => m.types.contains(_selectedType)).toList();
+    }
+
+    if (_me != null && _selectedDistanceKm > 0) {
+      final dist = const Distance();
+      list = list
+          .where((m) {
+        final d = dist.as(LengthUnit.Kilometer, _me!, m.latLng);
+        return d <= _selectedDistanceKm;
+      })
+          .toList();
+    }
+
+    return list;
   }
 
-  // --- Search / Filters popup ---
-  void _openSearchSheet() {
+  // ---------- Search / Filters popup ----------
+  void _openFilterSheet(List<_MarketDoc> allMarkets) {
     final distanceCtrl = TextEditingController(text: _selectedDistanceKm.toStringAsFixed(1));
     String tempType = _selectedType;
     final formKey = GlobalKey<FormState>();
@@ -169,23 +141,18 @@ class _FrontPageState extends State<FrontPage> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Text(
-                  'Search Filters',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
-                ),
+                const Text('Search Filters', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
                 const SizedBox(height: 12),
+
                 DropdownButtonFormField<String>(
                   value: tempType,
-                  decoration: const InputDecoration(
-                    labelText: 'Type',
-                    border: OutlineInputBorder(),
-                  ),
-                  items: _types
-                      .map((t) => DropdownMenuItem(value: t, child: Text(t)))
-                      .toList(),
+                  decoration: const InputDecoration(labelText: 'Type', border: OutlineInputBorder()),
+                  items: _types.map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
                   onChanged: (v) => tempType = v ?? 'All',
                 ),
+
                 const SizedBox(height: 12),
+
                 TextFormField(
                   controller: distanceCtrl,
                   keyboardType: const TextInputType.numberWithOptions(decimal: true),
@@ -201,7 +168,9 @@ class _FrontPageState extends State<FrontPage> {
                     return null;
                   },
                 ),
+
                 const SizedBox(height: 16),
+
                 SizedBox(
                   width: double.infinity,
                   child: ElevatedButton.icon(
@@ -216,8 +185,10 @@ class _FrontPageState extends State<FrontPage> {
                         _selectedDistanceKm = parsed;
                       });
 
+                      // Build filtered results and show them immediately.
+                      final results = _applyFilters(allMarkets);
                       Navigator.pop(context);
-                      _snack('Searching: type=$_selectedType, distance=${_selectedDistanceKm.toStringAsFixed(1)} km');
+                      _showResultsSheet(results);
                     },
                   ),
                 ),
@@ -229,107 +200,301 @@ class _FrontPageState extends State<FrontPage> {
     );
   }
 
-  Future<void> _onSearchSubmit(String _) async => _openSearchSheet();
+  // Show results list in a bottom sheet; tap → details page.
+  void _showResultsSheet(List<_MarketDoc> results) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) {
+        if (results.isEmpty) {
+          return const Padding(
+            padding: EdgeInsets.all(24.0),
+            child: Text('No markets found for the selected filters.'),
+          );
+        }
+        return SafeArea(
+          child: ListView.separated(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+            itemCount: results.length,
+            separatorBuilder: (_, __) => const SizedBox(height: 10),
+            itemBuilder: (context, i) {
+              final m = results[i];
+              return ListTile(
+                leading: ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: Image.network(
+                    m.images.isNotEmpty ? m.images.first : 'https://via.placeholder.com/80',
+                    width: 56,
+                    height: 56,
+                    fit: BoxFit.cover,
+                  ),
+                ),
+                title: Text(m.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                subtitle: Text(m.address ?? '${m.lat.toStringAsFixed(4)}, ${m.lng.toStringAsFixed(4)}'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () {
+                  Navigator.pop(context); // close results
+                  _openDetails(m);
+                },
+              );
+            },
+          ),
+        );
+      },
+    );
+  }
+
+  // Details navigation
+  void _openDetails(_MarketDoc m) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => MarketDetailsPage(
+          marketId: m.id,
+          name: m.name,
+          subtitle: m.subtitle,
+          description: m.description ?? '',
+          openNow: m.openNow,
+          hoursText: m.hoursText ?? '',
+          rating: m.rating,
+          location: m.latLng,
+          images: m.images,
+        ),
+      ),
+    );
+  }
+
+  // Also open the filter sheet when the search field is submitted
+  Future<void> _onSearchSubmit(String _) async {
+    final all = await FirebaseFirestore.instance.collection('markets').get();
+    final markets = all.docs.map((d) => _MarketDoc.fromDoc(d)).whereType<_MarketDoc>().toList();
+    _openFilterSheet(markets);
+  }
 
   @override
   Widget build(BuildContext context) {
-    final markers = <Marker>[
-      if (_meMarker != null) _meMarker!,
-      ..._marketMarkers,
-    ];
-
     return Scaffold(
-      body: Stack(
-        children: [
-          FlutterMap(
-            mapController: _map,
-            options: MapOptions(
-              initialCenter: _center,
-              initialZoom: 13,
-              onMapEvent: (evt) {
-                if (evt is MapEventMoveEnd || evt is MapEventFlingAnimationEnd) {
-                  if (_following) setState(() => _following = false);
-                }
-              },
-            ),
+      body: StreamBuilder<List<_MarketDoc>>(
+        stream: _marketsStream(),
+        builder: (context, snapshot) {
+          final all = snapshot.data ?? const <_MarketDoc>[];
+          final filtered = _applyFilters(all);
+
+          // Map markers (user + markets)
+          final markers = <Marker>[
+            if (_me != null)
+              Marker(
+                point: _me!,
+                width: 36,
+                height: 36,
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: Colors.blue.withOpacity(0.9),
+                    shape: BoxShape.circle,
+                    boxShadow: const [
+                      BoxShadow(color: Colors.black26, blurRadius: 6, offset: Offset(0, 2)),
+                    ],
+                  ),
+                  child: const Center(
+                    child: Icon(Icons.person_pin_circle, color: Colors.white, size: 20),
+                  ),
+                ),
+              ),
+            ...filtered.map((m) => Marker(
+              point: m.latLng,
+              width: 44,
+              height: 44,
+              child: _marketPin(m),
+            )),
+          ];
+
+          return Stack(
             children: [
-              TileLayer(
-                urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                userAgentPackageName: 'com.example.my_market_mobile_app_project',
-              ),
-              MarkerLayer(markers: markers),
-            ],
-          ),
-
-          // Top search bar
-          Positioned(
-            left: 16,
-            right: 16,
-            top: 16 + MediaQuery.of(context).padding.top,
-            child: Material(
-              elevation: 6,
-              borderRadius: BorderRadius.circular(16),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _searchCtrl,
-                      textInputAction: TextInputAction.search,
-                      onSubmitted: _onSearchSubmit,
-                      decoration: const InputDecoration(
-                        hintText: 'Search Markets',
-                        border: InputBorder.none,
-                        contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                        prefixIcon: Icon(Icons.search),
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Filters',
-                    onPressed: _openSearchSheet,
-                    icon: const Icon(Icons.tune),
-                  ),
-                ],
-              ),
-            ),
-          ),
-
-          // Floating controls
-          Positioned(
-            right: 16,
-            bottom: 24,
-            child: Column(
-              children: [
-                FloatingActionButton(
-                  heroTag: 'recenter',
-                  onPressed: () async {
-                    try {
-                      final pos = await Geolocator.getCurrentPosition(
-                        locationSettings: const LocationSettings(accuracy: LocationAccuracy.medium),
-                      );
-                      final me = LatLng(pos.latitude, pos.longitude);
-                      setState(() {
-                        _me = me;
-                        _following = true;
-                      });
-                      _moveTo(me, zoom: 16);
-                    } catch (_) {
-                      _snack('Unable to get current location.');
+              // Map
+              FlutterMap(
+                mapController: _map,
+                options: MapOptions(
+                  initialCenter: _center,
+                  initialZoom: 13,
+                  onMapEvent: (evt) {
+                    if (evt is MapEventMoveEnd || evt is MapEventFlingAnimationEnd) {
+                      if (_following) setState(() => _following = false);
                     }
                   },
-                  child: const Icon(Icons.my_location),
                 ),
-                const SizedBox(height: 12),
-                FloatingActionButton.small(
-                  heroTag: 'follow_toggle',
-                  onPressed: () => setState(() => _following = !_following),
-                  child: Icon(_following ? Icons.explore : Icons.explore_off),
+                children: [
+                  TileLayer(
+                    urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                    userAgentPackageName: 'com.example.my_market_mobile_app_project',
+                  ),
+                  MarkerLayer(markers: markers),
+                ],
+              ),
+
+              // Top search bar
+              Positioned(
+                left: 16,
+                right: 16,
+                top: 16 + MediaQuery.of(context).padding.top,
+                child: Material(
+                  elevation: 6,
+                  borderRadius: BorderRadius.circular(16),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _searchCtrl,
+                          textInputAction: TextInputAction.search,
+                          onSubmitted: _onSearchSubmit,
+                          decoration: const InputDecoration(
+                            hintText: 'Search Markets',
+                            border: InputBorder.none,
+                            contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                            prefixIcon: Icon(Icons.search),
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Filters',
+                        onPressed: () => _openFilterSheet(all),
+                        icon: const Icon(Icons.tune),
+                      ),
+                    ],
+                  ),
                 ),
-              ],
+              ),
+
+              // Floating controls
+              Positioned(
+                right: 16,
+                bottom: 24,
+                child: Column(
+                  children: [
+                    FloatingActionButton(
+                      heroTag: 'recenter',
+                      onPressed: () async {
+                        try {
+                          final pos = await Geolocator.getCurrentPosition(
+                            locationSettings:
+                            const LocationSettings(accuracy: LocationAccuracy.medium),
+                          );
+                          final me = LatLng(pos.latitude, pos.longitude);
+                          setState(() {
+                            _me = me;
+                            _following = true;
+                          });
+                          _moveTo(me, zoom: 16);
+                        } catch (_) {
+                          _snack('Unable to get current location.');
+                        }
+                      },
+                      child: const Icon(Icons.my_location),
+                    ),
+                    const SizedBox(height: 12),
+                    FloatingActionButton.small(
+                      heroTag: 'follow_toggle',
+                      onPressed: () => setState(() => _following = !_following),
+                      child: Icon(_following ? Icons.explore : Icons.explore_off),
+                    ),
+                  ],
+                ),
+              ),
+
+              if (snapshot.connectionState == ConnectionState.waiting)
+                const Align(
+                  alignment: Alignment.bottomCenter,
+                  child: Padding(
+                    padding: EdgeInsets.only(bottom: 90),
+                    child: CircularProgressIndicator(),
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  // Pin widget with tap → details
+  Widget _marketPin(_MarketDoc m) {
+    return GestureDetector(
+      onTap: () => _openDetails(m),
+      child: Column(
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            decoration: BoxDecoration(
+              color: Colors.black.withOpacity(0.7),
+              borderRadius: BorderRadius.circular(12),
             ),
+            child: Text(m.name, style: const TextStyle(color: Colors.white, fontSize: 12)),
           ),
+          const SizedBox(height: 4),
+          const Icon(Icons.location_on, size: 32, color: Colors.red),
         ],
       ),
     );
+  }
+}
+
+// ---------- Model ----------
+class _MarketDoc {
+  final String id;
+  final String name;
+  final String subtitle;
+  final String? description;
+  final bool openNow;
+  final String? hoursText;
+  final double rating;
+  final double lat;
+  final double lng;
+  final List<String> images;
+  final List<String> types;
+  final String? address;
+
+  _MarketDoc({
+    required this.id,
+    required this.name,
+    required this.subtitle,
+    required this.openNow,
+    required this.rating,
+    required this.lat,
+    required this.lng,
+    required this.images,
+    required this.types,
+    this.description,
+    this.hoursText,
+    this.address,
+  });
+
+  LatLng get latLng => LatLng(lat, lng);
+
+  static _MarketDoc? fromDoc(DocumentSnapshot<Map<String, dynamic>> d) {
+    final data = d.data();
+    if (data == null) return null;
+    try {
+      final images = (data['images'] ?? data['imgs'] ?? data['gallery'] ?? []) as List?;
+      final types = (data['types'] ?? []) as List?;
+      return _MarketDoc(
+        id: d.id,
+        name: (data['name'] ?? '') as String,
+        subtitle: (data['subtitle'] ?? '') as String,
+        description: data['description'] as String?,
+        openNow: (data['openNow'] ?? false) as bool,
+        hoursText: data['hoursText'] as String?,
+        rating: (data['rating'] is int)
+            ? (data['rating'] as int).toDouble()
+            : (data['rating'] ?? 0.0) as double,
+        lat: (data['lat'] as num).toDouble(),
+        lng: (data['lng'] as num).toDouble(),
+        images: images?.map((e) => e.toString()).toList() ?? const [],
+        types: types?.map((e) => e.toString()).toList() ?? const [],
+        address: data['address'] as String?,
+      );
+    } catch (e) {
+      // If any required field is missing or wrong type, skip this doc.
+      return null;
+    }
   }
 }

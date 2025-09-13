@@ -37,7 +37,25 @@ class MarketDetailsPage extends StatefulWidget {
 class _MarketDetailsPageState extends State<MarketDetailsPage> {
   final Color _brand = const Color(0xFF8BC34A);
   final PageController _pageCtrl = PageController();
+  final MapController _miniMap = MapController(); // <-- dedicated controller
   int _page = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    // Center the mini-map after layout so size is known.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _miniMap.move(widget.location, 14.5);
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant MarketDetailsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.location != widget.location) {
+      _miniMap.move(widget.location, 14.5);
+    }
+  }
 
   @override
   void dispose() {
@@ -58,7 +76,7 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
 
   Stream<bool> _savedStream() {
     final ref = _savedDocRef;
-    if (ref == null) return Stream<bool>.value(false); // <-- removed `const`
+    if (ref == null) return Stream<bool>.value(false);
     return ref.snapshots().map((snap) => snap.exists);
   }
 
@@ -81,7 +99,7 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
         await ref.delete();
       }
     } catch (e) {
-      if (!mounted) return; // <-- guard context after await
+      if (!mounted) return;
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text('Could not update saved state: $e')));
     }
@@ -125,7 +143,6 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
           ],
         ),
         actions: [
-          // Live saved toggle in AppBar
           StreamBuilder<bool>(
             stream: _savedStream(),
             builder: (context, snap) {
@@ -167,7 +184,7 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
                 width: 8,
                 height: 8,
                 decoration: BoxDecoration(
-                  color: i == _page ? _brand : _brand.withValues(alpha: .35), // <-- withValues
+                  color: i == _page ? _brand : _brand.withValues(alpha: .35),
                   shape: BoxShape.circle,
                 ),
               ),
@@ -184,7 +201,6 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900, color: _brand),
                 ),
-                const SizedBox(height: 4),
                 const SizedBox(height: 4),
                 Text(
                   widget.subtitle,
@@ -242,9 +258,11 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
             child: SizedBox(
               height: 180,
               child: FlutterMap(
+                key: ValueKey(widget.marketId),      // force fresh subtree per market
+                mapController: _miniMap,             // dedicated controller
                 options: MapOptions(
                   initialCenter: widget.location,
-                  initialZoom: 13,
+                  initialZoom: 14.5,
                   interactionOptions: const InteractionOptions(flags: InteractiveFlag.none),
                 ),
                 children: [
@@ -308,7 +326,7 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
         side: BorderSide(color: _brand),
         foregroundColor: Colors.black87,
         padding: const EdgeInsets.symmetric(horizontal: 12),
-        backgroundColor: active ? _brand.withValues(alpha: .10) : Colors.white, // <-- withValues
+        backgroundColor: active ? _brand.withValues(alpha: .10) : Colors.white,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
       icon: Icon(icon, color: _brand),
