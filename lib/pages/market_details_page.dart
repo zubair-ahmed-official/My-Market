@@ -1,4 +1,6 @@
 // lib/pages/market_details_page.dart
+import 'dart:io' show Platform;
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
@@ -14,7 +16,7 @@ class MarketDetailsPage extends StatefulWidget {
   final bool openNow;
   final String hoursText;
   final double rating;          // 0..5
-  final LatLng location;
+  final LatLng location;        // should be LatLng(latitude, longitude)
   final List<String> images;
 
   const MarketDetailsPage({
@@ -37,15 +39,32 @@ class MarketDetailsPage extends StatefulWidget {
 class _MarketDetailsPageState extends State<MarketDetailsPage> {
   final Color _brand = const Color(0xFF8BC34A);
   final PageController _pageCtrl = PageController();
-  final MapController _miniMap = MapController(); // <-- dedicated controller
+  final MapController _miniMap = MapController(); // dedicated controller
   int _page = 0;
+
+  /// Normalize/sanitize a LatLng coming from Firestore.
+  /// - If lat is outside [-90, 90] but lon is valid → coords were likely swapped → fix.
+  /// - If any component is NaN/null → fall back to (0,0) to avoid crashes.
+  LatLng get _loc {
+    final raw = widget.location;
+    final lat = raw.latitude;
+    final lng = raw.longitude;
+
+    if (lat.isNaN || lng.isNaN) return const LatLng(0, 0);
+
+    // Detect & fix swapped coords (common cause of "middle of ocean")
+    if (lat.abs() > 90 && lng.abs() <= 180) {
+      return LatLng(lng, lat);
+    }
+    return raw;
+  }
 
   @override
   void initState() {
     super.initState();
     // Center the mini-map after layout so size is known.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _miniMap.move(widget.location, 14.5);
+      _miniMap.move(_loc, 14.5);
     });
   }
 
@@ -53,7 +72,7 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
   void didUpdateWidget(covariant MarketDetailsPage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.location != widget.location) {
-      _miniMap.move(widget.location, 14.5);
+      _miniMap.move(_loc, 14.5);
     }
   }
 
@@ -106,10 +125,38 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
   }
 
   Future<void> _openDirections() async {
-    final lat = widget.location.latitude;
-    final lng = widget.location.longitude;
-    final uri = Uri.parse('https://www.google.com/maps/dir/?api=1&destination=$lat,$lng');
-    final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    // Always use the normalized location for external intents
+    final loc = _loc;
+    final lat = loc.latitude.toStringAsFixed(6);
+    final lng = loc.longitude.toStringAsFixed(6);
+    final name = Uri.encodeComponent(widget.name);
+
+    // --- ANDROID first choices ---
+    if (Platform.isAndroid) {
+      // 1) geo: scheme is the most reliable
+      final geo = Uri.parse('geo:0,0?q=$lat,$lng($name)');
+      if (await canLaunchUrl(geo) &&
+          await launchUrl(geo, mode: LaunchMode.externalApplication)) return;
+
+      // 2) google.navigation: scheme
+      final nav = Uri.parse('google.navigation:q=$lat,$lng');
+      if (await canLaunchUrl(nav) &&
+          await launchUrl(nav, mode: LaunchMode.externalApplication)) return;
+    }
+
+    // --- iOS Google Maps app (if installed) ---
+    final gmapsApp =
+    Uri.parse('comgooglemaps://?daddr=$lat,$lng&directionsmode=driving');
+    if (await canLaunchUrl(gmapsApp) &&
+        await launchUrl(gmapsApp, mode: LaunchMode.externalApplication)) return;
+
+    // --- Web fallback (all platforms) ---
+    final web = Uri.https('www.google.com', '/maps/dir/', {
+      'api': '1',
+      'destination': '$lat,$lng',
+      'travelmode': 'driving',
+    });
+    final ok = await launchUrl(web, mode: LaunchMode.externalApplication);
     if (!ok && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Could not open Maps.')),
@@ -119,16 +166,20 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
 
   void _share() {
     // TODO: use share_plus
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Share tapped')));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('Share tapped')));
   }
 
   void _writeReview() {
     // TODO: navigate to review page
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Write a Review')));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('Write a Review')));
   }
 
   @override
   Widget build(BuildContext context) {
+    final loc = _loc; // normalized location used throughout
+
     return Scaffold(
       backgroundColor: Colors.white,
 
@@ -162,34 +213,45 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
         children: [
           // --- Image carousel ---
-          ClipRRect(
-            borderRadius: BorderRadius.circular(14),
-            child: AspectRatio(
-              aspectRatio: 16 / 9,
-              child: PageView.builder(
-                controller: _pageCtrl,
-                onPageChanged: (i) => setState(() => _page = i),
-                itemCount: widget.images.length,
-                itemBuilder: (_, i) => Image.network(widget.images[i], fit: BoxFit.cover),
+          if (widget.images.isNotEmpty)
+            ClipRRect(
+              borderRadius: BorderRadius.circular(14),
+              child: AspectRatio(
+                aspectRatio: 16 / 9,
+                child: PageView.builder(
+                  controller: _pageCtrl,
+                  onPageChanged: (i) => setState(() => _page = i),
+                  itemCount: widget.images.length,
+                  itemBuilder: (_, i) => Image.network(widget.images[i], fit: BoxFit.cover),
+                ),
               ),
+            )
+          else
+            Container(
+              height: 180,
+              decoration: BoxDecoration(
+                color: Colors.grey.shade200,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: const Center(child: Icon(Icons.store, size: 48, color: Colors.black38)),
             ),
-          ),
           const SizedBox(height: 8),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: List.generate(
-              widget.images.length,
-                  (i) => Container(
-                margin: const EdgeInsets.symmetric(horizontal: 4),
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(
-                  color: i == _page ? _brand : _brand.withValues(alpha: .35),
-                  shape: BoxShape.circle,
+          if (widget.images.isNotEmpty)
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: List.generate(
+                widget.images.length,
+                    (i) => Container(
+                  margin: const EdgeInsets.symmetric(horizontal: 4),
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    color: i == _page ? _brand : _brand.withValues(alpha: .35),
+                    shape: BoxShape.circle,
+                  ),
                 ),
               ),
             ),
-          ),
           const SizedBox(height: 12),
 
           // --- Title + subtitle + Open Now ---
@@ -222,12 +284,14 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
           const SizedBox(height: 14),
 
           // --- Description ---
-          Text(
-            widget.description,
-            textAlign: TextAlign.center,
-            style: const TextStyle(fontSize: 15, height: 1.4),
-          ),
-          const SizedBox(height: 14),
+          if (widget.description.isNotEmpty) ...[
+            Text(
+              widget.description,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 15, height: 1.4),
+            ),
+            const SizedBox(height: 14),
+          ],
           const Divider(),
 
           // --- Hours + rating ---
@@ -261,7 +325,7 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
                 key: ValueKey(widget.marketId),      // force fresh subtree per market
                 mapController: _miniMap,             // dedicated controller
                 options: MapOptions(
-                  initialCenter: widget.location,
+                  initialCenter: loc,
                   initialZoom: 14.5,
                   interactionOptions: const InteractionOptions(flags: InteractiveFlag.none),
                 ),
@@ -272,7 +336,7 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
                   ),
                   MarkerLayer(markers: [
                     Marker(
-                      point: widget.location,
+                      point: loc,
                       width: 40,
                       height: 40,
                       child: const Icon(Icons.location_on, color: Colors.red, size: 36),
@@ -293,7 +357,10 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
                 shrinkWrap: true,
                 physics: const NeverScrollableScrollPhysics(),
                 gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: 2, mainAxisSpacing: 12, crossAxisSpacing: 12, childAspectRatio: 3.8,
+                  crossAxisCount: 2,
+                  mainAxisSpacing: 12,
+                  crossAxisSpacing: 12,
+                  childAspectRatio: 3.8,
                 ),
                 children: [
                   _actionButton(icon: Icons.near_me, label: 'Directions', onTap: _openDirections),

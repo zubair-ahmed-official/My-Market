@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:my_market/pages/profile_page.dart';
 import 'package:my_market/pages/saved_markets_page.dart';
+import 'add_market_page.dart';
 import 'home_page.dart';
 import 'front_page.dart';
 import 'market_listings_page.dart';
@@ -64,9 +65,13 @@ class _RootNavState extends State<RootNav> {
               },
             ),
 
-            const ListTile(
-              leading: Icon(Icons.settings),
-              title: Text('Settings'),
+            ListTile(
+              leading: const Icon(Icons.settings),
+              title: const Text('Add Market'),
+              onTap: () {
+                Navigator.pop(context); // close the menu
+                Navigator.push(context, MaterialPageRoute(builder: (_) => const AddMarketPage()));
+              },
             ),
           ],
         ),

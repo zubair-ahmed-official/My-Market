@@ -1,86 +1,62 @@
-// lib/data/market.dart
-import 'package:cloud_firestore/cloud_firestore.dart';
+// lib/data/market.dart (or wherever your model is)
 import 'package:latlong2/latlong.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 
 class Market {
   final String id;
   final String name;
   final String subtitle;
   final String description;
-  final List<String> images;
-  final double rating;
   final bool openNow;
   final String hoursText;
-  final double lat;
-  final double lng;
-  final bool featured;
-  final List<String> types;
-  final String? address; // optional
+  final double rating;
+  final LatLng latLng;
+  final List<String> images;
+  final String type;
 
   Market({
     required this.id,
     required this.name,
     required this.subtitle,
     required this.description,
-    required this.images,
-    required this.rating,
     required this.openNow,
     required this.hoursText,
-    required this.lat,
-    required this.lng,
-    required this.featured,
-    required this.types,
-    this.address,
+    required this.rating,
+    required this.latLng,
+    required this.images,
+    required this.type,
   });
 
-  LatLng get latLng => LatLng(lat, lng);
-
-  /// Factory for DocumentSnapshot (what you have now)
   factory Market.fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
-    final d = doc.data() ?? <String, dynamic>{};
-    return Market.fromMap(doc.id, d);
-  }
+    final d = doc.data()!;
+    LatLng loc;
 
-  /// Factory for raw map (handy for QuerySnapshot mapping or tests)
-  factory Market.fromMap(String id, Map<String, dynamic> d) {
-    // Try standard 'images' array first; if missing, fall back to any string values (handles "0","1",... fields)
-    final List<String> images =
-        (d['images'] as List?)?.map((e) => e.toString()).toList() ??
-            d.values.whereType<String>().where((s) => s.startsWith('http')).toList();
-
-    double _toD(dynamic v) => (v is num) ? v.toDouble() : double.tryParse('$v') ?? 0.0;
+    // If you store as map {lat, lng}
+    if (d['latLng'] is Map) {
+      final m = (d['latLng'] as Map).cast<String, dynamic>();
+      final lat = (m['lat'] as num?)?.toDouble();
+      final lng = (m['lng'] as num?)?.toDouble();
+      loc = LatLng(lat ?? 0, lng ?? 0); // latitude first, longitude second
+    }
+    // If you ever switch to GeoPoint
+    else if (d['latLng'] is GeoPoint) {
+      final gp = d['latLng'] as GeoPoint;
+      loc = LatLng(gp.latitude, gp.longitude);
+    } else {
+      loc = const LatLng(0, 0);
+    }
 
     return Market(
-      id: id,
-      name: (d['name'] ?? '') as String,
-      subtitle: (d['subtitle'] ?? '') as String,
-      description: (d['description'] ?? '') as String,
-      images: images,
-      rating: _toD(d['rating']),
-      openNow: (d['openNow'] ?? false) as bool,
-      hoursText: (d['hoursText'] ?? '') as String,
-      lat: _toD(d['lat']),
-      lng: _toD(d['lng']),
-      featured: (d['featured'] ?? false) as bool,
-      types: ((d['types'] ?? const <dynamic>[]) as List)
-          .map((e) => e.toString())
-          .toList(),
-      address: (d['address'] as String?)?.trim(),
+      id: d['id'] ?? doc.id,
+      name: d['name'] ?? '',
+      subtitle: d['subtitle'] ?? '',
+      description: d['description'] ?? '',
+      openNow: (d['openNow'] as bool?) ?? false,
+      hoursText: d['hoursText'] ?? '',
+      rating: (d['rating'] as num?)?.toDouble() ?? 0.0,
+      latLng: loc,
+      images: (d['images'] as List?)?.cast<String>() ?? const <String>[],
+      type: d['type'] ?? '',
     );
   }
-
-  Map<String, dynamic> toMap() => {
-    'name': name,
-    'subtitle': subtitle,
-    'description': description,
-    'images': images,
-    'rating': rating,
-    'openNow': openNow,
-    'hoursText': hoursText,
-    'lat': lat,
-    'lng': lng,
-    'featured': featured,
-    'types': types,
-    if (address != null) 'address': address,
-  };
 }
