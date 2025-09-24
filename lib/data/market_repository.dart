@@ -11,6 +11,18 @@ class MarketRepository {
   CollectionReference<Map<String, dynamic>> get _col =>
       _db.collection('markets');
 
+  Stream<List<Market>> streamSearch(String filter, {int limit = 100}) {
+    final f = filter.trim().toLowerCase();
+    if (f.isEmpty) {
+      // show latest markets when query empty
+      return _col.orderBy('createdAt', descending: true).limit(limit).snapshots()
+          .map((s) => s.docs.map((d) => Market.fromDoc(d)).toList());
+    }
+    // prefix search via nameKeywords (generated on save)
+    return _col.where('nameKeywords', arrayContains: f).limit(limit).snapshots()
+        .map((s) => s.docs.map((d) => Market.fromDoc(d)).toList());
+  }
+
   /// Stream only featured markets (your current behavior).
   Stream<List<Market>> streamFeatured({int limit = 12}) {
     return _col

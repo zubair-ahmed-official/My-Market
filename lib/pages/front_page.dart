@@ -26,7 +26,7 @@ class _FrontPageState extends State<FrontPage> {
 
   // Filters
   String _selectedType = 'All';
-  double _selectedDistanceKm = 5.0;
+  double _selectedDistanceKm = 5.0; // increase if you want broader default results
   final List<String> _types = const ['All', 'Farmers', 'Flea', 'Night', 'Organic'];
 
   @override
@@ -68,7 +68,8 @@ class _FrontPageState extends State<FrontPage> {
     _moveTo(_center, zoom: 15.5);
 
     _posSub = Geolocator.getPositionStream(
-      locationSettings: const LocationSettings(accuracy: LocationAccuracy.best, distanceFilter: 5),
+      locationSettings:
+      const LocationSettings(accuracy: LocationAccuracy.best, distanceFilter: 5),
     ).listen((pos) {
       _me = LatLng(pos.latitude, pos.longitude);
       if (_following) _moveTo(_me!, zoom: _map.camera.zoom);
@@ -92,9 +93,13 @@ class _FrontPageState extends State<FrontPage> {
 
   // ---------- Firestore: Markets stream ----------
   Stream<List<_MarketDoc>> _marketsStream() {
-    return FirebaseFirestore.instance.collection('markets').snapshots().map((snap) {
-      return snap.docs.map((d) => _MarketDoc.fromDoc(d)).whereType<_MarketDoc>().toList();
-    });
+    return FirebaseFirestore.instance
+        .collection('markets')
+        .snapshots()
+        .map((snap) => snap.docs
+        .map((d) => _MarketDoc.fromDoc(d))
+        .whereType<_MarketDoc>()
+        .toList());
   }
 
   // Filter client-side (for small to moderate data sets).
@@ -120,7 +125,8 @@ class _FrontPageState extends State<FrontPage> {
 
   // ---------- Search / Filters popup ----------
   void _openFilterSheet(List<_MarketDoc> allMarkets) {
-    final distanceCtrl = TextEditingController(text: _selectedDistanceKm.toStringAsFixed(1));
+    final distanceCtrl =
+    TextEditingController(text: _selectedDistanceKm.toStringAsFixed(1));
     String tempType = _selectedType;
     final formKey = GlobalKey<FormState>();
 
@@ -141,13 +147,16 @@ class _FrontPageState extends State<FrontPage> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Text('Search Filters', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+                const Text('Search Filters',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
                 const SizedBox(height: 12),
 
                 DropdownButtonFormField<String>(
                   value: tempType,
-                  decoration: const InputDecoration(labelText: 'Type', border: OutlineInputBorder()),
-                  items: _types.map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+                  decoration: const InputDecoration(
+                      labelText: 'Type', border: OutlineInputBorder()),
+                  items:
+                  _types.map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
                   onChanged: (v) => tempType = v ?? 'All',
                 ),
 
@@ -155,7 +164,8 @@ class _FrontPageState extends State<FrontPage> {
 
                 TextFormField(
                   controller: distanceCtrl,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
                   decoration: const InputDecoration(
                     labelText: 'Distance (km)',
                     hintText: 'e.g., 5',
@@ -220,18 +230,20 @@ class _FrontPageState extends State<FrontPage> {
             separatorBuilder: (_, __) => const SizedBox(height: 10),
             itemBuilder: (context, i) {
               final m = results[i];
+              final img = (m.images.isNotEmpty)
+                  ? m.images.first
+                  : 'https://via.placeholder.com/80';
               return ListTile(
                 leading: ClipRRect(
                   borderRadius: BorderRadius.circular(8),
-                  child: Image.network(
-                    m.images.isNotEmpty ? m.images.first : 'https://via.placeholder.com/80',
-                    width: 56,
-                    height: 56,
-                    fit: BoxFit.cover,
-                  ),
+                  child: Image.network(img, width: 56, height: 56, fit: BoxFit.cover),
                 ),
                 title: Text(m.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-                subtitle: Text(m.address ?? '${m.lat.toStringAsFixed(4)}, ${m.lng.toStringAsFixed(4)}'),
+                subtitle: Text(
+                  m.address ?? '${m.lat.toStringAsFixed(4)}, ${m.lng.toStringAsFixed(4)}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () {
                   Navigator.pop(context); // close results
@@ -268,7 +280,10 @@ class _FrontPageState extends State<FrontPage> {
   // Also open the filter sheet when the search field is submitted
   Future<void> _onSearchSubmit(String _) async {
     final all = await FirebaseFirestore.instance.collection('markets').get();
-    final markets = all.docs.map((d) => _MarketDoc.fromDoc(d)).whereType<_MarketDoc>().toList();
+    final markets = all.docs
+        .map((d) => _MarketDoc.fromDoc(d))
+        .whereType<_MarketDoc>()
+        .toList();
     _openFilterSheet(markets);
   }
 
@@ -350,7 +365,8 @@ class _FrontPageState extends State<FrontPage> {
                           decoration: const InputDecoration(
                             hintText: 'Search Markets',
                             border: InputBorder.none,
-                            contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                            contentPadding:
+                            EdgeInsets.symmetric(horizontal: 16, vertical: 14),
                             prefixIcon: Icon(Icons.search),
                           ),
                         ),
@@ -376,8 +392,9 @@ class _FrontPageState extends State<FrontPage> {
                       onPressed: () async {
                         try {
                           final pos = await Geolocator.getCurrentPosition(
-                            locationSettings:
-                            const LocationSettings(accuracy: LocationAccuracy.medium),
+                            locationSettings: const LocationSettings(
+                              accuracy: LocationAccuracy.medium,
+                            ),
                           );
                           final me = LatLng(pos.latitude, pos.longitude);
                           setState(() {
@@ -428,7 +445,8 @@ class _FrontPageState extends State<FrontPage> {
               color: Colors.black.withOpacity(0.7),
               borderRadius: BorderRadius.circular(12),
             ),
-            child: Text(m.name, style: const TextStyle(color: Colors.white, fontSize: 12)),
+            child: Text(m.name,
+                style: const TextStyle(color: Colors.white, fontSize: 12)),
           ),
           const SizedBox(height: 4),
           const Icon(Icons.location_on, size: 32, color: Colors.red),
@@ -470,12 +488,54 @@ class _MarketDoc {
 
   LatLng get latLng => LatLng(lat, lng);
 
+  /// Accepts any of:
+  /// - { latLng: {lat, lng}, ... }  (your AddMarketPage format)
+  /// - { lat: x, lng: y, ... }      (legacy format)
+  /// - { latLng: GeoPoint, ... }    (if you ever switch to GeoPoint)
   static _MarketDoc? fromDoc(DocumentSnapshot<Map<String, dynamic>> d) {
     final data = d.data();
     if (data == null) return null;
+
     try {
-      final images = (data['images'] ?? data['imgs'] ?? data['gallery'] ?? []) as List?;
-      final types = (data['types'] ?? []) as List?;
+      // --- coordinates ---
+      double? lat;
+      double? lng;
+
+      final ll = data['latLng'];
+      if (ll is Map) {
+        final m = Map<String, dynamic>.from(ll);
+        lat = (m['lat'] as num?)?.toDouble();
+        lng = (m['lng'] as num?)?.toDouble();
+      } else if (ll is GeoPoint) {
+        lat = ll.latitude;
+        lng = ll.longitude;
+      } else {
+        // legacy flat fields
+        lat = (data['lat'] as num?)?.toDouble();
+        lng = (data['lng'] as num?)?.toDouble();
+      }
+
+      if (lat == null || lng == null) return null;
+
+      // --- images ---
+      final imgsRaw = (data['images'] ?? data['imgs'] ?? data['gallery'] ?? []) as List?;
+      final images = imgsRaw?.map((e) => e.toString()).toList() ?? const <String>[];
+
+      // --- types (support single 'type' string or 'types' list) ---
+      final List<String> types;
+      if (data['types'] is List) {
+        types = (data['types'] as List).map((e) => e.toString()).toList();
+      } else if (data['type'] is String && (data['type'] as String).isNotEmpty) {
+        types = [(data['type'] as String)];
+      } else {
+        types = const <String>[];
+      }
+
+      // --- rating safe cast ---
+      final rating = (data['rating'] is int)
+          ? (data['rating'] as int).toDouble()
+          : (data['rating'] as num?)?.toDouble() ?? 0.0;
+
       return _MarketDoc(
         id: d.id,
         name: (data['name'] ?? '') as String,
@@ -483,18 +543,15 @@ class _MarketDoc {
         description: data['description'] as String?,
         openNow: (data['openNow'] ?? false) as bool,
         hoursText: data['hoursText'] as String?,
-        rating: (data['rating'] is int)
-            ? (data['rating'] as int).toDouble()
-            : (data['rating'] ?? 0.0) as double,
-        lat: (data['lat'] as num).toDouble(),
-        lng: (data['lng'] as num).toDouble(),
-        images: images?.map((e) => e.toString()).toList() ?? const [],
-        types: types?.map((e) => e.toString()).toList() ?? const [],
+        rating: rating,
+        lat: lat,
+        lng: lng,
+        images: images,
+        types: types,
         address: data['address'] as String?,
       );
-    } catch (e) {
-      // If any required field is missing or wrong type, skip this doc.
-      return null;
+    } catch (_) {
+      return null; // skip malformed docs safely
     }
   }
 }

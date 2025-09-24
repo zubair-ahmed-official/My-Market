@@ -32,13 +32,13 @@ class _HomePageState extends State<HomePage> {
       delegate: MarketSearchDelegate(
         repo: _repo,
         accent: _brand,
+        rootContext: context, // used for navigation after closing search
       ),
     );
   }
 
   void _submitSearch(String q) {
     FocusScope.of(context).unfocus();
-    // Open the full-screen search just like the map page UX
     _openSearch();
   }
 
@@ -46,7 +46,6 @@ class _HomePageState extends State<HomePage> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.white,
-
       body: CustomScrollView(
         slivers: [
           // Search bar
@@ -58,15 +57,15 @@ class _HomePageState extends State<HomePage> {
                 borderRadius: BorderRadius.circular(14),
                 child: TextField(
                   controller: _searchCtrl,
-                  readOnly: true, // tap opens SearchDelegate like the map page
+                  readOnly: true, // tap opens SearchDelegate
                   onTap: _openSearch,
                   textInputAction: TextInputAction.search,
                   onSubmitted: _submitSearch,
                   decoration: InputDecoration(
                     hintText: 'Search Markets',
                     border: InputBorder.none,
-                    contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 16, vertical: 14),
+                    contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
                     prefixIcon:
                     const Icon(Icons.search, color: Colors.black54),
                     suffixIcon: IconButton(
@@ -115,9 +114,10 @@ class _HomePageState extends State<HomePage> {
               child: Text(
                 'Featured Market',
                 style: TextStyle(
-                    fontSize: 22,
-                    fontWeight: FontWeight.w800,
-                    color: _brand),
+                  fontSize: 22,
+                  fontWeight: FontWeight.w800,
+                  color: _brand,
+                ),
               ),
             ),
           ),
@@ -165,7 +165,7 @@ class _HomePageState extends State<HomePage> {
                             context,
                             MaterialPageRoute(
                               builder: (_) => MarketDetailsPage(
-                                marketId: m.id, // pass Firestore doc id
+                                marketId: m.id,
                                 name: m.name,
                                 subtitle: m.subtitle,
                                 description: m.description,
@@ -270,7 +270,7 @@ class _MarketCard extends StatelessWidget {
               color: Color(0x11000000),
               blurRadius: 6,
               offset: Offset(0, 2),
-            )
+            ),
           ],
         ),
         clipBehavior: Clip.antiAlias,
@@ -328,10 +328,12 @@ class _MarketCard extends StatelessWidget {
 class MarketSearchDelegate extends SearchDelegate<String> {
   final MarketRepository repo;
   final Color accent;
+  final BuildContext rootContext;
 
   MarketSearchDelegate({
     required this.repo,
     required this.accent,
+    required this.rootContext,
   }) : super(
     searchFieldLabel: 'Search markets by name or tags',
     textInputAction: TextInputAction.search,
@@ -377,10 +379,29 @@ class MarketSearchDelegate extends SearchDelegate<String> {
     );
   }
 
+  void _openDetails(Market m, BuildContext context) {
+    close(context, m.id);
+    Future.microtask(() {
+      Navigator.of(rootContext).push(
+        MaterialPageRoute(
+          builder: (_) => MarketDetailsPage(
+            marketId: m.id,
+            name: m.name,
+            subtitle: m.subtitle,
+            description: m.description,
+            openNow: m.openNow,
+            hoursText: m.hoursText,
+            rating: m.rating,
+            location: m.latLng,
+            images: m.images,
+          ),
+        ),
+      );
+    });
+  }
+
   @override
   Widget buildSuggestions(BuildContext context) {
-    // Lightweight suggestion list. If you already have keywords in your DB,
-    // you can wire them here; for now, we filter the featured stream client-side.
     return _SearchResultsList(
       repo: repo,
       accent: accent,
@@ -388,6 +409,7 @@ class MarketSearchDelegate extends SearchDelegate<String> {
       emptyHint: query.isEmpty
           ? 'Try: “Farmers”, “Night”, “Organic”, “Hobart CBD”'
           : 'No suggestions',
+      onSelected: (m) => _openDetails(m, context),
     );
   }
 
@@ -398,6 +420,7 @@ class MarketSearchDelegate extends SearchDelegate<String> {
       accent: accent,
       filter: query,
       emptyHint: 'No markets found for “$query”.',
+      onSelected: (m) => _openDetails(m, context),
     );
   }
 }
@@ -407,39 +430,30 @@ class _SearchResultsList extends StatelessWidget {
   final Color accent;
   final String filter;
   final String emptyHint;
+  final void Function(Market) onSelected;
 
   const _SearchResultsList({
     required this.repo,
     required this.accent,
     required this.filter,
     required this.emptyHint,
+    required this.onSelected,
   });
 
   @override
   Widget build(BuildContext context) {
-    // NOTE:
-    // If your MarketRepository has a dedicated search stream (e.g., repo.streamSearch(filter)),
-    // replace streamFeatured(...) below with that for full DB coverage.
     return StreamBuilder<List<Market>>(
-      stream: repo.streamFeatured(limit: 100),
+      stream: repo.streamSearch(filter, limit: 100), // real search
       builder: (context, snap) {
         if (snap.connectionState == ConnectionState.waiting) {
-          return const Center(child: Padding(
-            padding: EdgeInsets.all(24.0),
-            child: CircularProgressIndicator(),
-          ));
+          return const Center(
+            child: Padding(
+              padding: EdgeInsets.all(24.0),
+              child: CircularProgressIndicator(),
+            ),
+          );
         }
-        final all = snap.data ?? const <Market>[];
-        final q = filter.trim().toLowerCase();
-
-        final results = q.isEmpty
-            ? all
-            : all.where((m) {
-          final hay = '${m.name} ${m.subtitle} ${m.description}'
-              .toLowerCase();
-          return hay.contains(q);
-        }).toList();
-
+        final results = snap.data ?? const <Market>[];
         if (results.isEmpty) {
           return Center(
             child: Padding(
@@ -466,45 +480,24 @@ class _SearchResultsList extends StatelessWidget {
                   color: Colors.grey.shade200,
                   child: const Icon(Icons.store, size: 24),
                 )
-                    : Image.network(img, width: 48, height: 48, fit: BoxFit.cover),
+                    : Image.network(
+                  img,
+                  width: 48,
+                  height: 48,
+                  fit: BoxFit.cover,
+                ),
               ),
               title: Text(
                 m.name,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontWeight: FontWeight.w700),
               ),
               subtitle: Text(
                 m.subtitle.isNotEmpty ? m.subtitle : m.hoursText,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.star, size: 16, color: Color(0xFFFFC107)),
-                  const SizedBox(width: 4),
-                  Text(m.rating.toStringAsFixed(1)),
-                ],
-              ),
-              onTap: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => MarketDetailsPage(
-                      marketId: m.id,
-                      name: m.name,
-                      subtitle: m.subtitle,
-                      description: m.description,
-                      openNow: m.openNow,
-                      hoursText: m.hoursText,
-                      rating: m.rating,
-                      location: m.latLng,
-                      images: m.images,
-                    ),
-                  ),
-                );
-              },
+              onTap: () => onSelected(m),
             );
           },
         );
