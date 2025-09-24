@@ -1,5 +1,7 @@
 // lib/pages/home_page.dart
 import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:latlong2/latlong.dart';
 
 import '../data/market.dart';
 import '../data/market_repository.dart';
@@ -19,6 +21,36 @@ class _HomePageState extends State<HomePage> {
 
   String _activeFilter = 'featured'; // 'featured' | 'open' | 'near'
   Color get _brand => const Color(0xFF8BC34A);
+
+  LatLng? _me; // current user location (for "Near me")
+
+  @override
+  void initState() {
+    super.initState();
+    _initLocation();
+  }
+
+  Future<void> _initLocation() async {
+    try {
+      // Request permission if needed, then read current location.
+      LocationPermission p = await Geolocator.checkPermission();
+      if (p == LocationPermission.denied) {
+        p = await Geolocator.requestPermission();
+      }
+      if (p == LocationPermission.deniedForever ||
+          (p != LocationPermission.always && p != LocationPermission.whileInUse)) {
+        return; // keep _me null; Near Me will show "No markets found."
+      }
+
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
+      );
+      setState(() => _me = LatLng(pos.latitude, pos.longitude));
+    } catch (e) {
+      // If GPS fails, we just skip Near Me filtering.
+      debugPrint('Location error: $e');
+    }
+  }
 
   @override
   void dispose() {
@@ -66,8 +98,7 @@ class _HomePageState extends State<HomePage> {
                     border: InputBorder.none,
                     contentPadding:
                     const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                    prefixIcon:
-                    const Icon(Icons.search, color: Colors.black54),
+                    prefixIcon: const Icon(Icons.search, color: Colors.black54),
                     suffixIcon: IconButton(
                       icon: Icon(Icons.tune_rounded, color: _brand),
                       onPressed: _openSearch,
@@ -112,7 +143,11 @@ class _HomePageState extends State<HomePage> {
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
               child: Text(
-                'Featured Market',
+                _activeFilter == 'open'
+                    ? 'Open Now'
+                    : _activeFilter == 'near'
+                    ? 'Markets Near Me'
+                    : 'Featured Market',
                 style: TextStyle(
                   fontSize: 22,
                   fontWeight: FontWeight.w800,
@@ -122,9 +157,11 @@ class _HomePageState extends State<HomePage> {
             ),
           ),
 
-          // GRID of featured markets from Firestore
+          // GRID of markets depending on filter
           StreamBuilder<List<Market>>(
-            stream: _repo.streamFeatured(limit: 20),
+            // Pull "all" (efficient enough for small/med datasets). For big sets,
+            // move filters server-side in your MarketRepository.
+            stream: _repo.streamSearch("", limit: 100),
             builder: (context, snap) {
               if (snap.connectionState == ConnectionState.waiting) {
                 return const SliverToBoxAdapter(
@@ -134,12 +171,24 @@ class _HomePageState extends State<HomePage> {
                   ),
                 );
               }
-              final items = snap.data ?? const <Market>[];
+              var items = snap.data ?? const <Market>[];
+
+              // --- Apply filters ---
+              // inside the StreamBuilder where you have `items`
+              if (_activeFilter == 'open') {
+                items = items.where((m) => m.isOpenNow).toList(); // <-- compute now
+              } else if (_activeFilter == 'near' && _me != null) {
+                // your near-me logic
+              } else if (_activeFilter == 'featured') {
+                items = items.where((m) => m.featured == true).toList();
+              }
+
+
               if (items.isEmpty) {
                 return const SliverToBoxAdapter(
                   child: Padding(
                     padding: EdgeInsets.all(24),
-                    child: Text('No featured markets yet.'),
+                    child: Text('No markets found.'),
                   ),
                 );
               }
@@ -147,8 +196,7 @@ class _HomePageState extends State<HomePage> {
               return SliverPadding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 sliver: SliverGrid(
-                  gridDelegate:
-                  const SliverGridDelegateWithFixedCrossAxisCount(
+                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
                     crossAxisCount: 2,
                     mainAxisSpacing: 12,
                     crossAxisSpacing: 12,
@@ -225,7 +273,7 @@ class _HomePageState extends State<HomePage> {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         decoration: BoxDecoration(
-          color: active ? _brand.withOpacity(.12) : Colors.white,
+          color: active ? _brand.withValues(alpha: .12) : Colors.white, // FIX
           borderRadius: BorderRadius.circular(24),
           border: Border.all(color: _brand),
         ),
@@ -264,7 +312,7 @@ class _MarketCard extends StatelessWidget {
         decoration: BoxDecoration(
           color: Colors.white,
           borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: accent.withOpacity(.5)),
+          border: Border.all(color: accent.withValues(alpha: .5)), // FIX
           boxShadow: const [
             BoxShadow(
               color: Color(0x11000000),
@@ -325,6 +373,7 @@ class _MarketCard extends StatelessWidget {
 }
 
 /// === Search, same UX pattern as your map page ===
+/// (Kept here for convenience so HomePage compiles without extra imports.)
 class MarketSearchDelegate extends SearchDelegate<String> {
   final MarketRepository repo;
   final Color accent;
@@ -352,9 +401,7 @@ class MarketSearchDelegate extends SearchDelegate<String> {
         foregroundColor: Colors.white,
         elevation: 0,
       ),
-      textSelectionTheme: const TextSelectionThemeData(
-        cursorColor: Colors.white,
-      ),
+      textSelectionTheme: const TextSelectionThemeData(cursorColor: Colors.white),
     );
   }
 
@@ -443,7 +490,7 @@ class _SearchResultsList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<List<Market>>(
-      stream: repo.streamSearch(filter, limit: 100), // real search
+      stream: repo.streamSearch(filter, limit: 100), // uses nameKeywords
       builder: (context, snap) {
         if (snap.connectionState == ConnectionState.waiting) {
           return const Center(
@@ -487,11 +534,7 @@ class _SearchResultsList extends StatelessWidget {
                   fit: BoxFit.cover,
                 ),
               ),
-              title: Text(
-                m.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
+              title: Text(m.name, maxLines: 1, overflow: TextOverflow.ellipsis),
               subtitle: Text(
                 m.subtitle.isNotEmpty ? m.subtitle : m.hoursText,
                 maxLines: 1,

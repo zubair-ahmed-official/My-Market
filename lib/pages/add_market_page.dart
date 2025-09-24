@@ -1,9 +1,14 @@
 // lib/pages/add_market_page.dart
-import 'package:flutter/material.dart';
+import 'dart:typed_data';
+// import 'package:firebase_storage/firebase_storage.dart';
+// import 'package:image_picker/image_picker.dart';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 
 class AddMarketPage extends StatefulWidget {
   const AddMarketPage({super.key});
@@ -18,17 +23,27 @@ class _AddMarketPageState extends State<AddMarketPage> {
   final _nameCtrl = TextEditingController();
   final _subtitleCtrl = TextEditingController();
   final _descCtrl = TextEditingController();
-  final _hoursCtrl = TextEditingController();
-  final _typeCtrl = TextEditingController();
 
+  // Opening hours
+  bool _openDaily = true;
+  TimeOfDay _openAt = const TimeOfDay(hour: 9, minute: 0);
+  TimeOfDay _closeAt = const TimeOfDay(hour: 16, minute: 0);
+
+  // Market type dropdown
+  static const _types = <String>['Farmers', 'Flea', 'Night', 'Organic'];
+  String _selectedType = _types.first;
+
+  // Images
+  // final ImagePicker _picker = ImagePicker();
+  // final List<XFile> _pickedImages = [];
+
+  // Map
   final _mapController = MapController();
   final _brand = const Color(0xFF8BC34A);
-
   LatLng _center = LatLng(-42.8821, 147.3272); // Hobart default
   LatLng? _selected;
 
   bool _saving = false;
-
 
   Future<void> _ensureLoggedIn() async {
     final auth = FirebaseAuth.instance;
@@ -37,17 +52,15 @@ class _AddMarketPageState extends State<AddMarketPage> {
     }
   }
 
-
   @override
   void dispose() {
     _nameCtrl.dispose();
     _subtitleCtrl.dispose();
     _descCtrl.dispose();
-    _hoursCtrl.dispose();
-    _typeCtrl.dispose();
     super.dispose();
   }
 
+  // ---------- Helpers ----------
   List<String> _keywordsFrom(String s) {
     final w = s
         .toLowerCase()
@@ -56,7 +69,6 @@ class _AddMarketPageState extends State<AddMarketPage> {
         .where((e) => e.isNotEmpty)
         .toSet()
         .toList();
-    // simple prefix search support
     final prefixes = <String>[];
     for (final t in w) {
       for (var i = 1; i <= t.length; i++) {
@@ -65,6 +77,46 @@ class _AddMarketPageState extends State<AddMarketPage> {
     }
     return {...w, ...prefixes}.toList();
   }
+
+  String _hhmm(TimeOfDay t) =>
+      '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+
+  bool _isOpenNowLocal(TimeOfDay start, TimeOfDay end) {
+    final now = TimeOfDay.now();
+    final n = now.hour * 60 + now.minute;
+    final s = start.hour * 60 + start.minute;
+    final e = end.hour * 60 + end.minute;
+    if (e <= s) return false;
+    return n >= s && n < e;
+  }
+
+  // Future<List<String>> _uploadImages(String marketId) async {
+  //   if (_pickedImages.isEmpty) return const <String>[];
+  //   final storage = FirebaseStorage.instance;
+  //   final urls = <String>[];
+  //
+  //   for (final x in _pickedImages) {
+  //     final name = DateTime.now().millisecondsSinceEpoch.toString();
+  //     final ref = storage.ref().child('markets/$marketId/photos/$name.jpg');
+  //
+  //     final bytes = await x.readAsBytes();
+  //     final task = await ref.putData(
+  //       Uint8List.fromList(bytes),
+  //       SettableMetadata(contentType: 'image/jpeg'),
+  //     );
+  //     urls.add(await task.ref.getDownloadURL());
+  //   }
+  //   return urls;
+  // }
+
+  // Future<void> _pickImages() async {
+  //   final files = await _picker.pickMultiImage(imageQuality: 85);
+  //   if (files.isNotEmpty) {
+  //     setState(() {
+  //       _pickedImages.addAll(files);
+  //     });
+  //   }
+  // }
 
   Future<void> _saveMarket() async {
     await _ensureLoggedIn();
@@ -83,54 +135,65 @@ class _AddMarketPageState extends State<AddMarketPage> {
       final markets = db.collection('markets');
       final details = db.collection('market_details');
 
-      final newRef = markets.doc(); // generate shared id
+      final newRef = markets.doc();
       final marketId = newRef.id;
 
       final now = FieldValue.serverTimestamp();
       final name = _nameCtrl.text.trim();
       final subtitle = _subtitleCtrl.text.trim();
       final description = _descCtrl.text.trim();
-      final hoursText = _hoursCtrl.text.trim();
-      final type = _typeCtrl.text.trim();
+      final type = _selectedType;
       final lat = _selected!.latitude;
       final lng = _selected!.longitude;
 
       final keywords = _keywordsFrom('$name $subtitle $type');
 
+      final hoursMap = {
+        'schema': 'daily',
+        'daily': _openDaily,
+        'open': _hhmm(_openAt),
+        'close': _hhmm(_closeAt),
+      };
+      final hoursText =
+          '${_openAt.format(context)} – ${_closeAt.format(context)}'
+          '${_openDaily ? '' : ' (selected days)'}';
+
+      final computedOpenNow = _openDaily && _isOpenNowLocal(_openAt, _closeAt);
+
+      // final imageUrls = await _uploadImages(marketId);
+
       final batch = db.batch();
 
-      // 1) Summary doc for lists/maps
       batch.set(newRef, {
         'id': marketId,
         'name': name,
         'subtitle': subtitle,
+        'description': description,
         'rating': 0.0,
-        'openNow': true,
+        'openNow': computedOpenNow,
         'featured': false,
         'type': type,
         'latLng': {'lat': lat, 'lng': lng},
-        'images': [], // optional cover image URLs
+        // 'images': imageUrls,
+        'hoursText': hoursText,
+        'hours': hoursMap,
         'nameKeywords': keywords,
         'createdAt': now,
         'updatedAt': now,
       });
 
-      // 2) Full details doc
       batch.set(details.doc(marketId), {
         'marketId': marketId,
         'name': name,
         'subtitle': subtitle,
         'description': description,
         'hoursText': hoursText,
+        'hours': hoursMap,
         'type': type,
         'location': {'lat': lat, 'lng': lng},
-        'amenities': [],          // extend as needed
-        'photos': [],             // for gallery
-        'contact': {
-          'phone': '',
-          'email': '',
-          'website': '',
-        },
+        'amenities': [],
+        // 'photos': imageUrls,
+        'contact': {'phone': '', 'email': '', 'website': ''},
         'createdAt': now,
         'updatedAt': now,
       });
@@ -150,6 +213,16 @@ class _AddMarketPageState extends State<AddMarketPage> {
     } finally {
       if (mounted) setState(() => _saving = false);
     }
+  }
+
+  Future<void> _pickOpenTime() async {
+    final t = await showTimePicker(context: context, initialTime: _openAt);
+    if (t != null) setState(() => _openAt = t);
+  }
+
+  Future<void> _pickCloseTime() async {
+    final t = await showTimePicker(context: context, initialTime: _closeAt);
+    if (t != null) setState(() => _closeAt = t);
   }
 
   @override
@@ -180,19 +253,116 @@ class _AddMarketPageState extends State<AddMarketPage> {
               maxLines: 3,
               decoration: const InputDecoration(labelText: 'Description'),
             ),
-            TextFormField(
-              controller: _hoursCtrl,
-              decoration:
-              const InputDecoration(labelText: 'Opening Hours (e.g., 9am–4pm)'),
-            ),
-            TextFormField(
-              controller: _typeCtrl,
-              decoration:
-              const InputDecoration(labelText: 'Market Type (e.g., Farmers)'),
+            const SizedBox(height: 12),
+
+            DropdownButtonFormField<String>(
+              value: _selectedType,
+              decoration: const InputDecoration(
+                labelText: 'Market Type',
+                border: OutlineInputBorder(),
+              ),
+              items: _types
+                  .map((t) => DropdownMenuItem(value: t, child: Text(t)))
+                  .toList(),
+              onChanged: (v) => setState(() => _selectedType = v ?? _types.first),
             ),
             const SizedBox(height: 16),
 
-            // Map picker (flutter_map)
+            Row(
+              children: [
+                const Text('Open daily'),
+                const SizedBox(width: 6),
+                Switch(
+                  value: _openDaily,
+                  activeColor: _brand,
+                  onChanged: (v) => setState(() => _openDaily = v),
+                ),
+              ],
+            ),
+            Row(
+              children: [
+                Expanded(
+                  child: ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Opens'),
+                    subtitle: Text(_openAt.format(context)),
+                    trailing: IconButton(
+                      icon: const Icon(Icons.access_time),
+                      onPressed: _pickOpenTime,
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Closes'),
+                    subtitle: Text(_closeAt.format(context)),
+                    trailing: IconButton(
+                      icon: const Icon(Icons.access_time),
+                      onPressed: _pickCloseTime,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const Divider(height: 24),
+
+            Row(
+              children: [
+                // ElevatedButton.icon(
+                //   icon: const Icon(Icons.photo_library),
+                //   label: const Text('Add Photos'),
+                //   style: ElevatedButton.styleFrom(
+                //     backgroundColor: _brand,
+                //     foregroundColor: Colors.white,
+                //   ),
+                //   // onPressed: _pickImages,
+                // ),
+                const SizedBox(width: 12),
+                // Text(
+                //   _pickedImages.isEmpty
+                //       ? 'No images selected'
+                //       : '${_pickedImages.length} selected',
+                // ),
+              ],
+            ),
+            const SizedBox(height: 10),
+
+            // if (_pickedImages.isNotEmpty)
+            //   SizedBox(
+            //     height: 86,
+            //     child: ListView.separated(
+            //       scrollDirection: Axis.horizontal,
+            //       itemCount: _pickedImages.length,
+            //       separatorBuilder: (_, __) => const SizedBox(width: 8),
+            //       itemBuilder: (_, i) => FutureBuilder<Uint8List>(
+            //         future: _pickedImages[i].readAsBytes(),
+            //         builder: (context, snap) {
+            //           if (!snap.hasData) {
+            //             return const SizedBox(
+            //               width: 86,
+            //               height: 86,
+            //               child: Center(
+            //                 child: CircularProgressIndicator(strokeWidth: 2),
+            //               ),
+            //             );
+            //           }
+            //           return ClipRRect(
+            //             borderRadius: BorderRadius.circular(10),
+            //             child: Image.memory(
+            //               snap.data!,
+            //               width: 86,
+            //               height: 86,
+            //               fit: BoxFit.cover,
+            //             ),
+            //           );
+            //         },
+            //       ),
+            //     ),
+            //   ),
+
+            const SizedBox(height: 16),
+
             ClipRRect(
               borderRadius: BorderRadius.circular(14),
               child: SizedBox(
@@ -226,6 +396,7 @@ class _AddMarketPageState extends State<AddMarketPage> {
               ),
             ),
             const SizedBox(height: 8),
+
             Row(
               children: [
                 Icon(Icons.place,
@@ -241,27 +412,30 @@ class _AddMarketPageState extends State<AddMarketPage> {
                 ),
                 if (_selected != null)
                   TextButton(
-                    onPressed: () =>
-                        _mapController.move(_selected!, 16),
+                    onPressed: () => _mapController.move(_selected!, 16),
                     child: const Text('Recenter'),
                   ),
               ],
             ),
-
             const SizedBox(height: 16),
+
             ElevatedButton.icon(
               onPressed: _saving ? null : _saveMarket,
               icon: _saving
                   ? const SizedBox(
-                  width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
                   : const Icon(Icons.save),
               label: Text(_saving ? 'Saving...' : 'Save Market'),
               style: ElevatedButton.styleFrom(
                 backgroundColor: _brand,
                 foregroundColor: Colors.white,
                 padding: const EdgeInsets.symmetric(vertical: 14),
-                shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
               ),
             ),
           ],

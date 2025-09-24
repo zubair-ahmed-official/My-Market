@@ -1,11 +1,17 @@
+// lib/pages/root_nav.dart
 import 'package:flutter/material.dart';
-import 'package:my_market/pages/profile_page.dart';
-import 'package:my_market/pages/saved_markets_page.dart';
-import 'add_market_page.dart';
+
 import 'home_page.dart';
 import 'front_page.dart';
+import 'profile_page.dart';
 import 'market_listings_page.dart';
 import 'notifications_page.dart';
+import 'saved_markets_page.dart';
+import 'add_market_page.dart';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import '../data/app_user.dart';
 
 class RootNav extends StatefulWidget {
   const RootNav({super.key});
@@ -18,12 +24,51 @@ class _RootNavState extends State<RootNav> {
   int _currentIndex = 0;
   final Color _brand = const Color(0xFF8BC34A);
 
-  // Pages (no Scaffold inside, only the body part)
+  AppUser? _user;            // holds the current user's profile (+ roles)
+  bool _loadingUser = true;  // guard while fetching role(s)
+
+  // Tab pages (body only)
   final List<Widget> _pages = const [
     HomePage(),
     FrontPage(),
     ProfilePage(),
   ];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadUser();
+  }
+
+  Future<void> _loadUser() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) {
+      setState(() {
+        _user = null;
+        _loadingUser = false;
+      });
+      return;
+    }
+
+    try {
+      final snap =
+      await FirebaseFirestore.instance.collection('users').doc(uid).get();
+      if (!mounted) return;
+      setState(() {
+        _user = snap.exists ? AppUser.fromDoc(snap) : null;
+        _loadingUser = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _user = null;
+        _loadingUser = false;
+      });
+    }
+  }
+
+  bool get _isOrganizer =>
+      !_loadingUser && (_user?.roles.contains('organizer') ?? false);
 
   void _openMenu() {
     showModalBottomSheet(
@@ -41,7 +86,6 @@ class _RootNavState extends State<RootNav> {
                 Navigator.of(context).push(
                   MaterialPageRoute(builder: (_) => const MarketListingsPage()),
                 );
-                // setState(() => _currentIndex = 2); // go to listings tab
               },
             ),
             ListTile(
@@ -58,21 +102,42 @@ class _RootNavState extends State<RootNav> {
               leading: const Icon(Icons.notifications),
               title: const Text('Notifications'),
               onTap: () {
-                Navigator.pop(context); // close the menu
+                Navigator.pop(context);
                 Navigator.of(context).push(
                   MaterialPageRoute(builder: (_) => const NotificationsPage()),
                 );
               },
             ),
 
-            ListTile(
-              leading: const Icon(Icons.settings),
-              title: const Text('Add Market'),
-              onTap: () {
-                Navigator.pop(context); // close the menu
-                Navigator.push(context, MaterialPageRoute(builder: (_) => const AddMarketPage()));
-              },
-            ),
+            // --- Only organizers see this ---
+            if (_isOrganizer)
+              ListTile(
+                leading: const Icon(Icons.add_business),
+                title: const Text('Add Market'),
+                onTap: () {
+                  Navigator.pop(context);
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const AddMarketPage()),
+                  );
+                },
+              ),
+
+            if (_loadingUser)
+              const Padding(
+                padding: EdgeInsets.all(16),
+                child: Row(
+                  children: [
+                    SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    SizedBox(width: 8),
+                    Text('Loading…'),
+                  ],
+                ),
+              ),
           ],
         ),
       ),
@@ -87,13 +152,31 @@ class _RootNavState extends State<RootNav> {
         elevation: 0,
         title: Row(
           children: [
-            Text('My', style: TextStyle(color: _brand, fontWeight: FontWeight.w800, fontSize: 24)),
-            Text('Market', style: TextStyle(color: _brand, fontWeight: FontWeight.w800, fontSize: 24)),
+            Text(
+              'My',
+              style: TextStyle(
+                color: _brand,
+                fontWeight: FontWeight.w800,
+                fontSize: 24,
+              ),
+            ),
+            Text(
+              'Market',
+              style: TextStyle(
+                color: _brand,
+                fontWeight: FontWeight.w800,
+                fontSize: 24,
+              ),
+            ),
           ],
         ),
         actions: [
           IconButton(
-            icon: const Icon(Icons.menu_rounded, size: 28, color: Color(0xFF6FB23A)),
+            icon: const Icon(
+              Icons.menu_rounded,
+              size: 28,
+              color: Color(0xFF6FB23A),
+            ),
             onPressed: _openMenu,
           ),
         ],
