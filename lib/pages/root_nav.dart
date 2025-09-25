@@ -1,4 +1,5 @@
 // lib/pages/root_nav.dart
+import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'home_page.dart';
@@ -8,6 +9,7 @@ import 'market_listings_page.dart';
 import 'notifications_page.dart';
 import 'saved_markets_page.dart';
 import 'add_market_page.dart';
+import 'admin_panel_page.dart'; // <-- make sure this page exists
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -24,8 +26,9 @@ class _RootNavState extends State<RootNav> {
   int _currentIndex = 0;
   final Color _brand = const Color(0xFF8BC34A);
 
-  AppUser? _user;            // holds the current user's profile (+ roles)
-  bool _loadingUser = true;  // guard while fetching role(s)
+  AppUser? _user;             // holds the current user's profile (+ roles)
+  bool _loadingUser = true;   // guard while fetching role(s)
+  StreamSubscription<User?>? _authSub; // watch login/logout and refresh
 
   // Tab pages (body only)
   final List<Widget> _pages = const [
@@ -37,12 +40,21 @@ class _RootNavState extends State<RootNav> {
   @override
   void initState() {
     super.initState();
+    // Reload user profile any time auth state changes
+    _authSub = FirebaseAuth.instance.authStateChanges().listen((_) => _loadUser());
     _loadUser();
+  }
+
+  @override
+  void dispose() {
+    _authSub?.cancel();
+    super.dispose();
   }
 
   Future<void> _loadUser() async {
     final uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid == null) {
+      if (!mounted) return;
       setState(() {
         _user = null;
         _loadingUser = false;
@@ -51,8 +63,7 @@ class _RootNavState extends State<RootNav> {
     }
 
     try {
-      final snap =
-      await FirebaseFirestore.instance.collection('users').doc(uid).get();
+      final snap = await FirebaseFirestore.instance.collection('users').doc(uid).get();
       if (!mounted) return;
       setState(() {
         _user = snap.exists ? AppUser.fromDoc(snap) : null;
@@ -67,8 +78,22 @@ class _RootNavState extends State<RootNav> {
     }
   }
 
-  bool get _isOrganizer =>
-      !_loadingUser && (_user?.roles.contains('organizer') ?? false);
+  // ---- Role helpers (supports roles: List<String> or String) ----
+  bool get _isAdmin {
+    if (_loadingUser || _user == null) return false;
+    final r = _user!.roles;
+    if (r is List) return r.contains('admin');
+    if (r is String) return r == 'admin';
+    return false;
+  }
+
+  bool get _isOrganizer {
+    if (_loadingUser || _user == null) return false;
+    final r = _user!.roles;
+    if (r is List) return r.contains('organizer');
+    if (r is String) return r == 'organizer';
+    return false;
+  }
 
   void _openMenu() {
     showModalBottomSheet(
@@ -110,15 +135,30 @@ class _RootNavState extends State<RootNav> {
             ),
 
             // --- Only organizers see this ---
-            if (_isOrganizer)
+            if (!_loadingUser && _isOrganizer)
               ListTile(
                 leading: const Icon(Icons.add_business),
                 title: const Text('Add Market'),
+                subtitle: const Text('Submissions go to admin for approval'),
                 onTap: () {
                   Navigator.pop(context);
                   Navigator.push(
                     context,
                     MaterialPageRoute(builder: (_) => const AddMarketPage()),
+                  );
+                },
+              ),
+
+            // --- Only admins see this ---
+            if (!_loadingUser && _isAdmin)
+              ListTile(
+                leading: const Icon(Icons.verified_user),
+                title: const Text('Admin Panel'),
+                subtitle: const Text('Approve or reject market submissions'),
+                onTap: () {
+                  Navigator.pop(context);
+                  Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const AdminPanelPage()),
                   );
                 },
               ),
@@ -129,8 +169,7 @@ class _RootNavState extends State<RootNav> {
                 child: Row(
                   children: [
                     SizedBox(
-                      width: 16,
-                      height: 16,
+                      width: 16, height: 16,
                       child: CircularProgressIndicator(strokeWidth: 2),
                     ),
                     SizedBox(width: 8),
@@ -172,11 +211,7 @@ class _RootNavState extends State<RootNav> {
         ),
         actions: [
           IconButton(
-            icon: const Icon(
-              Icons.menu_rounded,
-              size: 28,
-              color: Color(0xFF6FB23A),
-            ),
+            icon: const Icon(Icons.menu_rounded, size: 28, color: Color(0xFF6FB23A)),
             onPressed: _openMenu,
           ),
         ],

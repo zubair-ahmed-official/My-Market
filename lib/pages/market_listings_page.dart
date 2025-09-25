@@ -34,7 +34,7 @@ class MarketListingsPage extends StatelessWidget {
       ),
 
       body: StreamBuilder<List<Market>>(
-        stream: _repo.streamAll(), // live list from Firestore
+        stream: _repo.streamApprovedAll(limit: 200), // live list from Firestore
         builder: (context, snap) {
           if (snap.connectionState == ConnectionState.waiting) {
             return const Center(child: CircularProgressIndicator());

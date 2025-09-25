@@ -164,6 +164,9 @@ class _AddMarketPageState extends State<AddMarketPage> {
 
       final batch = db.batch();
 
+      // ... inside _saveMarket()
+      final uid = FirebaseAuth.instance.currentUser!.uid;
+
       batch.set(newRef, {
         'id': marketId,
         'name': name,
@@ -174,10 +177,14 @@ class _AddMarketPageState extends State<AddMarketPage> {
         'featured': false,
         'type': type,
         'latLng': {'lat': lat, 'lng': lng},
-        // 'images': imageUrls,
+        'images': [],                   // or your uploaded list
         'hoursText': hoursText,
         'hours': hoursMap,
         'nameKeywords': keywords,
+        'ownerUid': uid,                // NEW
+        'status': 'pending',            // NEW (key to moderation)
+        'approvedBy': null,
+        'approvedAt': null,
         'createdAt': now,
         'updatedAt': now,
       });
@@ -192,11 +199,14 @@ class _AddMarketPageState extends State<AddMarketPage> {
         'type': type,
         'location': {'lat': lat, 'lng': lng},
         'amenities': [],
-        // 'photos': imageUrls,
+        'photos': [],
         'contact': {'phone': '', 'email': '', 'website': ''},
+        'ownerUid': uid,                // NEW
+        'status': 'pending',            // NEW
         'createdAt': now,
         'updatedAt': now,
       });
+
 
       await batch.commit();
 
