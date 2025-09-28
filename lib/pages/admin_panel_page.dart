@@ -2,8 +2,8 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
-import 'package:latlong2/latlong.dart';
 
+import '../data/market.dart';
 import 'market_details_page.dart';
 
 class AdminPanelPage extends StatefulWidget {
@@ -20,6 +20,21 @@ class _AdminPanelPageState extends State<AdminPanelPage> {
     final uid = FirebaseAuth.instance.currentUser!.uid;
     final now = FieldValue.serverTimestamp();
     final db = FirebaseFirestore.instance;
+
+    // Read market to get owner + name (also ensures it still exists)
+    final mSnap = await db.collection('markets').doc(id).get();
+    if (!mSnap.exists) {
+      if (mounted) {
+        ScaffoldMessenger.of(ctx).showSnackBar(
+          const SnackBar(content: Text('Market not found.')),
+        );
+      }
+      return;
+    }
+    final m = mSnap.data()!;
+    final ownerUid = (m['ownerUid'] ?? '') as String? ?? '';
+    final marketName = (m['name'] ?? '(market)') as String;
+
     final batch = db.batch();
 
     final mRef = db.collection('markets').doc(id);
@@ -38,26 +53,39 @@ class _AdminPanelPageState extends State<AdminPanelPage> {
       'updatedAt': now,
     });
 
-    await batch.commit();
-    if (mounted) {
-      ScaffoldMessenger.of(ctx).showSnackBar(
-        SnackBar(content: Text('Marked $status')),
-      );
-    }
-  }
+    // Also write a per-user notification for the organizer
+    if (ownerUid.isNotEmpty) {
+      final notifRef =
+      db.collection('users').doc(ownerUid).collection('notifications').doc();
 
-  // Safely extract LatLng from markets.latLng (Map or GeoPoint)
-  LatLng _latLngFrom(dynamic raw) {
-    if (raw is GeoPoint) {
-      return LatLng(raw.latitude, raw.longitude);
+      final title = status == 'approved'
+          ? 'Market approved'
+          : status == 'rejected'
+          ? 'Market rejected'
+          : 'Market updated';
+
+      final body = status == 'approved'
+          ? 'Your market "$marketName" has been approved and is now visible to customers.'
+          : status == 'rejected'
+          ? 'Your market "$marketName" was rejected. Please review and resubmit.'
+          : 'Your market "$marketName" status was updated to $status.';
+
+      batch.set(notifRef, {
+        'title': title,
+        'body': body,
+        'type': 'organizer',     // tag for UI
+        'marketId': id,
+        'read': false,
+        'createdAt': now,
+      });
     }
-    if (raw is Map) {
-      final m = raw.cast<Object?, Object?>();
-      final lat = (m['lat'] as num?)?.toDouble() ?? 0;
-      final lng = (m['lng'] as num?)?.toDouble() ?? 0;
-      return LatLng(lat, lng);
+
+    await batch.commit();
+
+    if (mounted) {
+      ScaffoldMessenger.of(ctx)
+          .showSnackBar(SnackBar(content: Text('Marked $status')));
     }
-    return const LatLng(0, 0);
   }
 
   @override
@@ -67,7 +95,7 @@ class _AdminPanelPageState extends State<AdminPanelPage> {
         .where('status', isEqualTo: 'pending');
 
     if (!_noOrderFallback) {
-      // Requires composite index: status ASC, createdAt DESC (or ASC)
+      // Needs composite index: markets(status) + orderBy(createdAt desc)
       q = q.orderBy('createdAt', descending: true);
     }
 
@@ -78,33 +106,22 @@ class _AdminPanelPageState extends State<AdminPanelPage> {
         builder: (context, snap) {
           if (snap.hasError) {
             final err = snap.error.toString();
-            final isIndexError =
-                err.contains('failed-precondition') || err.contains('requires an index');
+            final needsIndex = err.contains('failed-precondition');
             return Padding(
               padding: const EdgeInsets.all(16),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
-                    'Could not load pending markets.',
-                    style: TextStyle(fontWeight: FontWeight.w700),
-                  ),
+                  const Text('Could not load pending markets.',
+                      style: TextStyle(fontWeight: FontWeight.w700)),
                   const SizedBox(height: 8),
-                  Text(err, maxLines: 6, overflow: TextOverflow.ellipsis),
+                  Text(err, maxLines: 8, overflow: TextOverflow.ellipsis),
                   const SizedBox(height: 12),
-                  if (isIndexError)
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text('This query needs a Firestore composite index:'),
-                        const SizedBox(height: 6),
-                        const Text('status == "pending"  +  orderBy(createdAt)'),
-                        const SizedBox(height: 12),
-                        ElevatedButton(
-                          onPressed: () => setState(() => _noOrderFallback = true),
-                          child: const Text('Try without ordering (temporary)'),
-                        ),
-                      ],
+                  if (needsIndex)
+                    ElevatedButton(
+                      onPressed: () => setState(() => _noOrderFallback = true),
+                      child:
+                      const Text('Try again without ordering (temporary)'),
                     ),
                 ],
               ),
@@ -124,61 +141,50 @@ class _AdminPanelPageState extends State<AdminPanelPage> {
             itemCount: docs.length,
             separatorBuilder: (_, __) => const Divider(height: 1),
             itemBuilder: (_, i) {
-              final doc = docs[i];
-              final d = doc.data();
-
-              // Basic fields with safe fallbacks
-              final name = (d['name'] ?? '') as String;
-              final subtitle = (d['subtitle'] ?? '') as String;
-              final description = (d['description'] ?? '') as String;
-              final hoursText = (d['hoursText'] ?? '') as String;
-              final rating = (d['rating'] is num) ? (d['rating'] as num).toDouble() : 0.0;
-              final openNow = (d['openNow'] ?? false) as bool;
-              final images = (d['images'] as List?)?.map((e) => e.toString()).toList() ?? const <String>[];
-
-              final latLng = _latLngFrom(d['latLng']);
+              final d = docs[i].data();
+              final id = docs[i].id;
 
               return ListTile(
                 leading: const Icon(Icons.store),
-                title: Text(name.isEmpty ? '(no name)' : name),
-                subtitle: Text(
-                  [
-                    if ((d['ownerUid'] ?? '') != '') 'By: ${d['ownerUid']}',
-                    if ((d['type'] ?? '') != '') d['type'],
-                  ].where((s) => s.isNotEmpty).join('  •  '),
-                ),
-                trailing: Wrap(
-                  spacing: 8,
-                  children: [
-                    OutlinedButton(
-                      onPressed: () => _setStatus(context, doc.id, 'rejected'),
-                      child: const Text('Reject'),
-                    ),
-                    ElevatedButton(
-                      onPressed: () => _setStatus(context, doc.id, 'approved'),
-                      child: const Text('Approve'),
-                    ),
-                  ],
-                ),
-                // 🔹 Navigate to full Market Details on tap
-                onTap: () {
-                  Navigator.push(
-                    context,
+                title: Text(d['name'] ?? '(no name)'),
+                subtitle: Text('By: ${d['ownerUid'] ?? '-'}  •  ${d['type'] ?? ''}'),
+                onTap: () async {
+                  // Navigate to details view for context (if you want)
+                  final full = await FirebaseFirestore.instance
+                      .collection('markets')
+                      .doc(id)
+                      .get();
+                  final market = Market.fromDoc(full);
+                  if (!mounted) return;
+                  Navigator.of(context).push(
                     MaterialPageRoute(
                       builder: (_) => MarketDetailsPage(
-                        marketId: doc.id,
-                        name: name,
-                        subtitle: subtitle,
-                        description: description,
-                        openNow: openNow,
-                        hoursText: hoursText,
-                        rating: rating,
-                        location: latLng,
-                        images: images,
+                        marketId: market.id,
+                        name: market.name,
+                        subtitle: market.subtitle,
+                        description: market.description,
+                        openNow: market.openNow,
+                        hoursText: market.hoursText,
+                        rating: market.rating,
+                        location: market.latLng,
+                        images: market.images,
                       ),
                     ),
                   );
                 },
+                trailing: Wrap(
+                  spacing: 8,
+                  children: [
+                    OutlinedButton(
+                      onPressed: () => _setStatus(context, id, 'rejected'),
+                      child: const Text('Reject'),
+                    ),
+                    ElevatedButton(
+                      onPressed: () => _setStatus(context, id, 'approved'),
+                      child: const Text('Approve'),
+                    ),
+                  ],
+                ),
               );
             },
           );
