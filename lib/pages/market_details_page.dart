@@ -1,9 +1,13 @@
 // lib/pages/market_details_page.dart
 import 'dart:io' show Platform;
 
+import 'package:share_plus/share_plus.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';          // Clipboard (share fallback)
+import 'package:flutter/rendering.dart';         // RenderBox (iPad anchor)
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -15,8 +19,8 @@ class MarketDetailsPage extends StatefulWidget {
   final String description;
   final bool openNow;
   final String hoursText;
-  final double rating;          // 0..5
-  final LatLng location;        // should be LatLng(latitude, longitude)
+  final double rating;          // initial hint; live avg is computed from reviews
+  final LatLng location;        // LatLng(latitude, longitude)
   final List<String> images;
 
   const MarketDetailsPage({
@@ -39,41 +43,28 @@ class MarketDetailsPage extends StatefulWidget {
 class _MarketDetailsPageState extends State<MarketDetailsPage> {
   final Color _brand = const Color(0xFF8BC34A);
   final PageController _pageCtrl = PageController();
-  final MapController _miniMap = MapController(); // dedicated controller
+  final MapController _miniMap = MapController();
   int _page = 0;
 
-  /// Normalize/sanitize a LatLng coming from Firestore.
-  /// - If lat is outside [-90, 90] but lon is valid → coords were likely swapped → fix.
-  /// - If any component is NaN/null → fall back to (0,0) to avoid crashes.
   LatLng get _loc {
     final raw = widget.location;
     final lat = raw.latitude;
     final lng = raw.longitude;
-
     if (lat.isNaN || lng.isNaN) return const LatLng(0, 0);
-
-    // Detect & fix swapped coords (common cause of "middle of ocean")
-    if (lat.abs() > 90 && lng.abs() <= 180) {
-      return LatLng(lng, lat);
-    }
+    if (lat.abs() > 90 && lng.abs() <= 180) return LatLng(lng, lat); // swapped
     return raw;
   }
 
   @override
   void initState() {
     super.initState();
-    // Center the mini-map after layout so size is known.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _miniMap.move(_loc, 14.5);
-    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _miniMap.move(_loc, 14.5));
   }
 
   @override
   void didUpdateWidget(covariant MarketDetailsPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.location != widget.location) {
-      _miniMap.move(_loc, 14.5);
-    }
+    if (oldWidget.location != widget.location) _miniMap.move(_loc, 14.5);
   }
 
   @override
@@ -82,8 +73,14 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
     super.dispose();
   }
 
-  // --- Firestore refs/helpers ---
+  // --- Firestore helpers ---
   String? get _uid => FirebaseAuth.instance.currentUser?.uid;
+
+  CollectionReference<Map<String, dynamic>> get _reviewsCol =>
+      FirebaseFirestore.instance
+          .collection('markets')
+          .doc(widget.marketId)
+          .collection('reviews');
 
   DocumentReference<Map<String, dynamic>>? get _savedDocRef {
     final uid = _uid;
@@ -108,85 +105,140 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
       );
       return;
     }
+
     try {
       if (save) {
         await ref.set({
           'saved': true,
           'savedAt': FieldValue.serverTimestamp(),
+          'marketId': widget.marketId,
+          'name': widget.name,
+          'subtitle': widget.subtitle,
+          'thumb': widget.images.isNotEmpty ? widget.images.first : null,
+          'hoursText': widget.hoursText,
         }, SetOptions(merge: true));
+
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Saved to your places.')),
+          );
+        }
       } else {
         await ref.delete();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Removed from saved places.')),
+          );
+        }
       }
-    } catch (e) {
+    } on FirebaseException catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Could not update saved state: $e')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not update saved state: ${e.message ?? e.code}')),
+      );
     }
   }
 
+
+
   Future<void> _openDirections() async {
-    // Always use the normalized location for external intents
     final loc = _loc;
     final lat = loc.latitude.toStringAsFixed(6);
     final lng = loc.longitude.toStringAsFixed(6);
     final name = Uri.encodeComponent(widget.name);
 
-    // --- ANDROID first choices ---
     if (Platform.isAndroid) {
-      // 1) geo: scheme is the most reliable
       final geo = Uri.parse('geo:0,0?q=$lat,$lng($name)');
-      if (await canLaunchUrl(geo) &&
-          await launchUrl(geo, mode: LaunchMode.externalApplication)) return;
-
-      // 2) google.navigation: scheme
+      if (await canLaunchUrl(geo) && await launchUrl(geo, mode: LaunchMode.externalApplication)) return;
       final nav = Uri.parse('google.navigation:q=$lat,$lng');
-      if (await canLaunchUrl(nav) &&
-          await launchUrl(nav, mode: LaunchMode.externalApplication)) return;
+      if (await canLaunchUrl(nav) && await launchUrl(nav, mode: LaunchMode.externalApplication)) return;
     }
+    final gmapsApp = Uri.parse('comgooglemaps://?daddr=$lat,$lng&directionsmode=driving');
+    if (await canLaunchUrl(gmapsApp) && await launchUrl(gmapsApp, mode: LaunchMode.externalApplication)) return;
 
-    // --- iOS Google Maps app (if installed) ---
-    final gmapsApp =
-    Uri.parse('comgooglemaps://?daddr=$lat,$lng&directionsmode=driving');
-    if (await canLaunchUrl(gmapsApp) &&
-        await launchUrl(gmapsApp, mode: LaunchMode.externalApplication)) return;
-
-    // --- Web fallback (all platforms) ---
-    final web = Uri.https('www.google.com', '/maps/dir/', {
-      'api': '1',
-      'destination': '$lat,$lng',
-      'travelmode': 'driving',
-    });
+    final web = Uri.https('www.google.com', '/maps/dir/', {'api': '1', 'destination': '$lat,$lng', 'travelmode': 'driving'});
     final ok = await launchUrl(web, mode: LaunchMode.externalApplication);
     if (!ok && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not open Maps.')));
+    }
+  }
+
+  Future<void> _share() async {
+    final loc = _loc;
+    final mapsUrl = Uri.https('www.google.com', '/maps/search/', {'api': '1', 'query': '${loc.latitude},${loc.longitude}'}).toString();
+    final text = [
+      'Check out ${widget.name}',
+      if (widget.subtitle.isNotEmpty) widget.subtitle,
+      if (widget.hoursText.isNotEmpty) 'Hours: ${widget.hoursText}',
+      'Location: ${loc.latitude.toStringAsFixed(6)}, ${loc.longitude.toStringAsFixed(6)}',
+      mapsUrl,
+    ].join('\n');
+
+    try {
+      if (!kIsWeb && Platform.isIOS) {
+        final box = context.findRenderObject() as RenderBox?;
+        final origin = box != null ? (box.localToGlobal(Offset.zero) & box.size) : const Rect.fromLTWH(0, 0, 0, 0);
+        await Share.share(text, subject: 'MyMarket: ${widget.name}', sharePositionOrigin: origin);
+      } else {
+        await Share.share(text, subject: 'MyMarket: ${widget.name}');
+      }
+    } catch (_) {
+      await Clipboard.setData(ClipboardData(text: text));
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not open Maps.')),
+        const SnackBar(content: Text('No share targets found. Link copied to clipboard.')),
       );
     }
   }
 
-  void _share() {
-    // TODO: use share_plus
-    ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('Share tapped')));
-  }
+  Future<void> _writeReview() async {
+    final uid = _uid;
+    if (uid == null) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please log in to write a review.')),
+      );
+      return;
+    }
 
-  void _writeReview() {
-    // TODO: navigate to review page
-    ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('Write a Review')));
+    final result = await showModalBottomSheet<_ReviewResult>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => _ReviewSheet(brand: _brand, marketName: widget.name),
+    );
+    if (result == null) return;
+
+    try {
+      await _reviewsCol.doc(uid).set({
+        'uid': uid,
+        'displayName': FirebaseAuth.instance.currentUser?.displayName ?? '',
+        'rating': result.stars,
+        'comment': result.comment,
+        'updatedAt': FieldValue.serverTimestamp(),
+        'createdAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Thanks for your feedback!')),
+      );
+    } on FirebaseException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Unable to submit review: ${e.message ?? e.code}')),
+      );
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final loc = _loc; // normalized location used throughout
+    final loc = _loc;
 
     return Scaffold(
       backgroundColor: Colors.white,
-
       appBar: AppBar(
-        backgroundColor: Colors.white,
-        elevation: 0,
-        scrolledUnderElevation: 2,
+        backgroundColor: Colors.white, elevation: 0, scrolledUnderElevation: 2,
         title: Row(
           children: [
             Text('My', style: TextStyle(color: _brand, fontWeight: FontWeight.w800, fontSize: 24)),
@@ -229,10 +281,7 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
           else
             Container(
               height: 180,
-              decoration: BoxDecoration(
-                color: Colors.grey.shade200,
-                borderRadius: BorderRadius.circular(14),
-              ),
+              decoration: BoxDecoration(color: Colors.grey.shade200, borderRadius: BorderRadius.circular(14)),
               child: const Center(child: Icon(Icons.store, size: 48, color: Colors.black38)),
             ),
           const SizedBox(height: 8),
@@ -243,12 +292,8 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
                 widget.images.length,
                     (i) => Container(
                   margin: const EdgeInsets.symmetric(horizontal: 4),
-                  width: 8,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    color: i == _page ? _brand : _brand.withValues(alpha: .35),
-                    shape: BoxShape.circle,
-                  ),
+                  width: 8, height: 8,
+                  decoration: BoxDecoration(color: i == _page ? _brand : _brand.withValues(alpha: .35), shape: BoxShape.circle),
                 ),
               ),
             ),
@@ -258,24 +303,15 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
           Center(
             child: Column(
               children: [
-                Text(
-                  widget.name,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900, color: _brand),
-                ),
+                Text(widget.name, textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900, color: _brand)),
                 const SizedBox(height: 4),
-                Text(
-                  widget.subtitle,
-                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: Colors.black87),
-                ),
+                Text(widget.subtitle, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: Colors.black87)),
                 const SizedBox(height: 8),
                 if (widget.openNow)
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-                    decoration: BoxDecoration(
-                      border: Border.all(color: _brand),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
+                    decoration: BoxDecoration(border: Border.all(color: _brand), borderRadius: BorderRadius.circular(10)),
                     child: Text('Open Now', style: TextStyle(color: _brand, fontWeight: FontWeight.w700)),
                   ),
               ],
@@ -283,37 +319,22 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
           ),
           const SizedBox(height: 14),
 
-          // --- Description ---
           if (widget.description.isNotEmpty) ...[
-            Text(
-              widget.description,
-              textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 15, height: 1.4),
-            ),
+            Text(widget.description, textAlign: TextAlign.center, style: const TextStyle(fontSize: 15, height: 1.4)),
             const SizedBox(height: 14),
           ],
           const Divider(),
 
-          // --- Hours + rating ---
+          // --- Hours + dynamic average rating ---
           Row(
             children: [
               const Text('Opening Hours', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
               const Spacer(),
-              Text(widget.hoursText,
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: _brand)),
+              Text(widget.hoursText, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: _brand)),
             ],
           ),
           const SizedBox(height: 6),
-          Row(
-            children: List.generate(
-              5,
-                  (i) => Icon(
-                i < widget.rating.round() ? Icons.star : Icons.star_border,
-                size: 18,
-                color: const Color(0xFFFFC107),
-              ),
-            ),
-          ),
+          _AverageRatingBar(reviewsStream: _reviewsCol.snapshots()),
           const SizedBox(height: 10),
 
           // --- Mini Map ---
@@ -322,8 +343,8 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
             child: SizedBox(
               height: 180,
               child: FlutterMap(
-                key: ValueKey(widget.marketId),      // force fresh subtree per market
-                mapController: _miniMap,             // dedicated controller
+                key: ValueKey(widget.marketId),
+                mapController: _miniMap,
                 options: MapOptions(
                   initialCenter: loc,
                   initialZoom: 14.5,
@@ -336,9 +357,7 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
                   ),
                   MarkerLayer(markers: [
                     Marker(
-                      point: loc,
-                      width: 40,
-                      height: 40,
+                      point: loc, width: 40, height: 40,
                       child: const Icon(Icons.location_on, color: Colors.red, size: 36),
                     ),
                   ]),
@@ -348,7 +367,7 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
           ),
           const SizedBox(height: 16),
 
-          // --- Actions grid (2 x 2) ---
+          // --- Actions ---
           StreamBuilder<bool>(
             stream: _savedStream(),
             builder: (context, snap) {
@@ -357,10 +376,7 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
                 shrinkWrap: true,
                 physics: const NeverScrollableScrollPhysics(),
                 gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: 2,
-                  mainAxisSpacing: 12,
-                  crossAxisSpacing: 12,
-                  childAspectRatio: 3.8,
+                  crossAxisCount: 2, mainAxisSpacing: 12, crossAxisSpacing: 12, childAspectRatio: 3.8,
                 ),
                 children: [
                   _actionButton(icon: Icons.near_me, label: 'Directions', onTap: _openDirections),
@@ -376,6 +392,15 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
               );
             },
           ),
+
+          const SizedBox(height: 24),
+          const Divider(),
+          const SizedBox(height: 8),
+
+          // --- Reviews list at the bottom ---
+          Text('Reviews', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: _brand)),
+          const SizedBox(height: 8),
+          _ReviewsList(reviewsStream: _reviewsCol.orderBy('updatedAt', descending: true).snapshots()),
         ],
       ),
     );
@@ -398,6 +423,235 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
       ),
       icon: Icon(icon, color: _brand),
       label: Text(label, overflow: TextOverflow.ellipsis),
+    );
+  }
+}
+
+/// Result from review sheet
+class _ReviewResult {
+  final int stars;
+  final String comment;
+  _ReviewResult(this.stars, this.comment);
+}
+
+/// Bottom sheet UI for rating + optional text comment
+class _ReviewSheet extends StatefulWidget {
+  final Color brand;
+  final String marketName;
+  const _ReviewSheet({required this.brand, required this.marketName});
+
+  @override
+  State<_ReviewSheet> createState() => _ReviewSheetState();
+}
+
+class _ReviewSheetState extends State<_ReviewSheet> {
+  int _stars = 0;
+  final _ctrl = TextEditingController();
+  bool _submitting = false;
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final insets = MediaQuery.of(context).viewInsets;
+    return Padding(
+      padding: EdgeInsets.only(bottom: insets.bottom),
+      child: SafeArea(
+        top: false,
+        child: Material(
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(width: 40, height: 4, decoration: BoxDecoration(color: Colors.black26, borderRadius: BorderRadius.circular(2))),
+                const SizedBox(height: 12),
+                Text('Rate ${widget.marketName}', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                const SizedBox(height: 8),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: List.generate(5, (i) {
+                    final idx = i + 1;
+                    final filled = idx <= _stars;
+                    return IconButton(
+                      icon: Icon(filled ? Icons.star : Icons.star_border, color: const Color(0xFFFFC107), size: 30),
+                      onPressed: () => setState(() => _stars = idx),
+                    );
+                  }),
+                ),
+                TextField(
+                  controller: _ctrl,
+                  maxLines: 4,
+                  decoration: const InputDecoration(
+                    labelText: 'Write a short review (optional)',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(child: OutlinedButton(onPressed: _submitting ? null : () => Navigator.pop(context), child: const Text('Cancel'))),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: (_submitting || _stars == 0)
+                            ? null
+                            : () {
+                          setState(() => _submitting = true);
+                          Navigator.pop(context, _ReviewResult(_stars, _ctrl.text.trim()));
+                        },
+                        icon: _submitting
+                            ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                            : const Icon(Icons.send),
+                        label: Text(_submitting ? 'Submitting...' : 'Submit'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Star bar that computes live average from reviews stream
+class _AverageRatingBar extends StatelessWidget {
+  final Stream<QuerySnapshot<Map<String, dynamic>>> reviewsStream;
+  const _AverageRatingBar({required this.reviewsStream});
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: reviewsStream,
+      builder: (context, snap) {
+        if (!snap.hasData) {
+          return Row(children: const [Icon(Icons.star_border, size: 18, color: Color(0xFFFFC107))]);
+        }
+        final docs = snap.data!.docs;
+        if (docs.isEmpty) {
+          return const Text('No ratings yet', style: TextStyle(fontSize: 14, color: Colors.black54));
+        }
+        num sum = 0;
+        for (final d in docs) {
+          final r = d.data()['rating'];
+          if (r is num) sum += r;
+        }
+        final avg = sum / docs.length;
+        final rounded = avg.clamp(0, 5).toDouble();
+
+        return Row(
+          children: [
+            ...List.generate(5, (i) {
+              final filled = i + 1 <= rounded.round();
+              return Icon(filled ? Icons.star : Icons.star_border, size: 18, color: const Color(0xFFFFC107));
+            }),
+            const SizedBox(width: 6),
+            Text('${avg.toStringAsFixed(1)} (${docs.length})', style: const TextStyle(fontSize: 14)),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// Reviews list (bottom of page)
+class _ReviewsList extends StatelessWidget {
+  final Stream<QuerySnapshot<Map<String, dynamic>>> reviewsStream;
+  const _ReviewsList({required this.reviewsStream});
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: reviewsStream,
+      builder: (context, snap) {
+        if (snap.connectionState == ConnectionState.waiting) {
+          return const Padding(
+            padding: EdgeInsets.symmetric(vertical: 12),
+            child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+          );
+        }
+        if (snap.hasError) {
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Text('Error loading reviews: ${snap.error}', style: const TextStyle(color: Colors.red)),
+          );
+        }
+        final docs = snap.data?.docs ?? [];
+        if (docs.isEmpty) {
+          return const Padding(
+            padding: EdgeInsets.symmetric(vertical: 8),
+            child: Text('Be the first to review!', style: TextStyle(color: Colors.black54)),
+          );
+        }
+        return Column(
+          children: [
+            for (final d in docs) _ReviewTile(data: d.data()),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _ReviewTile extends StatelessWidget {
+  final Map<String, dynamic> data;
+  const _ReviewTile({required this.data});
+
+  @override
+  Widget build(BuildContext context) {
+    final name = (data['displayName'] as String?)?.trim();
+    final rating = (data['rating'] as num?) ?? 0;
+    final comment = (data['comment'] as String?) ?? '';
+    final ts = data['updatedAt'];
+    String when = '';
+    if (ts is Timestamp) {
+      final dt = ts.toDate().toLocal();
+      final hh = dt.hour.toString().padLeft(2, '0');
+      final mm = dt.minute.toString().padLeft(2, '0');
+      when = '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')} $hh:$mm';
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          CircleAvatar(child: Text((name?.isNotEmpty == true ? name![0] : '?').toUpperCase())),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(children: [
+                  Text(name?.isNotEmpty == true ? name! : 'Anonymous',
+                      style: const TextStyle(fontWeight: FontWeight.w700)),
+                  const SizedBox(width: 8),
+                  Text(when, style: const TextStyle(fontSize: 12, color: Colors.black54)),
+                ]),
+                const SizedBox(height: 4),
+                Row(
+                  children: List.generate(
+                    5,
+                        (i) => Icon(i < rating.round() ? Icons.star : Icons.star_border, size: 16, color: const Color(0xFFFFC107)),
+                  ),
+                ),
+                if (comment.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(comment),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

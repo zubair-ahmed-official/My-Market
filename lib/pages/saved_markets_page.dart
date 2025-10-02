@@ -1,24 +1,39 @@
-// lib/pages/saved_markets_page.dart
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:latlong2/latlong.dart';
 
 import '../data/market.dart';
-import '../data/market_repository.dart';
 import 'market_details_page.dart';
 
 class SavedMarketsPage extends StatelessWidget {
   const SavedMarketsPage({super.key});
 
   Color get _brand => const Color(0xFF8BC34A);
-  MarketRepository get _repo => MarketRepository();
+
+  String? get _uid => FirebaseAuth.instance.currentUser?.uid;
+
+  Stream<QuerySnapshot<Map<String, dynamic>>> _savedStream(String uid) {
+    return FirebaseFirestore.instance
+        .collection('users')
+        .doc(uid)
+        .collection('saved')
+        .orderBy('savedAt', descending: true)
+        .snapshots();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final uid = _uid;
+    if (uid == null) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Saved Markets')),
+        body: const Center(child: Text('Please log in to view saved markets.')),
+      );
+    }
 
     return Scaffold(
       backgroundColor: Colors.white,
-
       appBar: AppBar(
         backgroundColor: Colors.white,
         elevation: 0,
@@ -26,65 +41,82 @@ class SavedMarketsPage extends StatelessWidget {
           icon: const Icon(Icons.arrow_back, color: Colors.black),
           onPressed: () => Navigator.pop(context),
         ),
-        title: Text(
-          'Saved Places',
-          style: TextStyle(
-            fontSize: 20,
-            fontWeight: FontWeight.w800,
-            color: _brand,
-          ),
-        ),
+        title: Text('Saved Markets',
+            style: TextStyle(color: _brand, fontWeight: FontWeight.w800)),
       ),
-
-      body: uid == null
-          ? const Center(child: Text('Please log in to see saved places.'))
-          : StreamBuilder<List<String>>(
-        stream: _repo.streamSavedIds(uid),
-        builder: (context, idSnap) {
-          if (idSnap.connectionState == ConnectionState.waiting) {
+      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+        stream: _savedStream(uid),
+        builder: (context, snap) {
+          if (snap.connectionState == ConnectionState.waiting) {
             return const Center(child: CircularProgressIndicator());
           }
-          final ids = idSnap.data ?? const <String>[];
-          if (ids.isEmpty) return const _EmptySavedState();
+          final docs = snap.data?.docs ?? [];
+          if (docs.isEmpty) {
+            return const Center(
+              child: Text(
+                'No saved markets yet.\nTap the bookmark on a market to save it here.',
+                textAlign: TextAlign.center,
+              ),
+            );
+          }
 
-          return FutureBuilder<List<Market>>(
-            future: _repo.fetchByIds(ids),
-            builder: (context, mSnap) {
-              if (mSnap.connectionState == ConnectionState.waiting) {
-                return const Center(child: CircularProgressIndicator());
-              }
-              final markets = mSnap.data ?? const <Market>[];
-              if (markets.isEmpty) return const _EmptySavedState();
+          return ListView.separated(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+            itemCount: docs.length,
+            separatorBuilder: (_, __) => const SizedBox(height: 12),
+            itemBuilder: (context, i) {
+              final d = docs[i].data();
+              final marketId = d['marketId'] as String? ?? docs[i].id;
+              final name = (d['name'] as String?) ?? 'Unnamed Market';
+              final subtitle = (d['subtitle'] as String?) ?? '';
+              final thumb = (d['thumb'] as String?);
+              final hoursText = (d['hoursText'] as String?) ?? '';
 
-              return ListView.builder(
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
-                itemCount: markets.length,
-                itemBuilder: (_, i) {
-                  final m = markets[i];
-                  return _SavedMarketCard(
-                    name: m.name,
-                    imageUrl: m.images.isNotEmpty ? m.images.first : '',
-                    rating: m.rating.round(),
-                    accent: _brand,
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => MarketDetailsPage(
-                            marketId: m.id,               // ← IMPORTANT
-                            name: m.name,
-                            subtitle: m.subtitle,
-                            description: m.description,
-                            openNow: m.openNow,
-                            hoursText: m.hoursText,
-                            rating: m.rating,
-                            location: m.latLng,
-                            images: m.images,
-                          ),
+              return _SavedRow(
+                marketId: marketId,
+                name: name,
+                subtitle: subtitle,
+                hoursText: hoursText,
+                thumb: thumb,
+                onTap: () async {
+                  final mSnap = await FirebaseFirestore.instance
+                      .collection('markets')
+                      .doc(marketId)
+                      .get();
+                  if (!mSnap.exists) return;
+
+                  final m = mSnap.data()!;
+                  final locMap = (m['latLng'] as Map?) ?? {};
+                  final lat = (locMap['lat'] as num?)?.toDouble() ?? 0;
+                  final lng = (locMap['lng'] as num?)?.toDouble() ?? 0;
+                  final images = (m['images'] as List?)?.cast<String>() ?? const <String>[];
+
+                  if (context.mounted) {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => MarketDetailsPage(
+                          marketId: marketId,
+                          name: (m['name'] as String?) ?? name,
+                          subtitle: (m['subtitle'] as String?) ?? subtitle,
+                          description: (m['description'] as String?) ?? '',
+                          openNow: (m['openNow'] as bool?) ?? false,
+                          hoursText: (m['hoursText'] as String?) ?? hoursText,
+                          rating: ((m['rating'] ?? 0) as num).toDouble(),
+                          location: LatLng(lat, lng),
+                          images: images,
                         ),
-                      );
-                    },
-                  );
+                      ),
+                    );
+                  }
+                },
+                onRemove: () async {
+                  await docs[i].reference.delete();
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Removed from saved markets.')),
+                    );
+                  }
                 },
               );
             },
@@ -95,38 +127,23 @@ class SavedMarketsPage extends StatelessWidget {
   }
 }
 
-class _EmptySavedState extends StatelessWidget {
-  const _EmptySavedState();
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24.0),
-        child: Text(
-          'No saved markets yet.\nTap the bookmark on a market to save it here.',
-          textAlign: TextAlign.center,
-          style: TextStyle(fontSize: 16, color: Colors.black.withOpacity(.7)),
-        ),
-      ),
-    );
-  }
-}
-
-/// --- UI card (keeps your existing look) ---
-class _SavedMarketCard extends StatelessWidget {
+class _SavedRow extends StatelessWidget {
+  final String marketId;
   final String name;
-  final String imageUrl;
-  final int rating;
-  final Color accent;
-  final VoidCallback? onTap;
+  final String subtitle;
+  final String hoursText;
+  final String? thumb;
+  final VoidCallback onTap;
+  final VoidCallback onRemove;
 
-  const _SavedMarketCard({
+  const _SavedRow({
+    required this.marketId,
     required this.name,
-    required this.imageUrl,
-    required this.rating,
-    required this.accent,
-    this.onTap,
+    required this.subtitle,
+    required this.hoursText,
+    required this.thumb,
+    required this.onTap,
+    required this.onRemove,
   });
 
   @override
@@ -134,79 +151,52 @@ class _SavedMarketCard extends StatelessWidget {
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(12),
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 14),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: accent.withOpacity(0.4)),
-          color: Colors.white,
-          boxShadow: const [BoxShadow(color: Color(0x11000000), blurRadius: 6)],
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Image
-            ClipRRect(
-              borderRadius: const BorderRadius.only(
-                topLeft: Radius.circular(12),
-                bottomLeft: Radius.circular(12),
-              ),
-              child: imageUrl.isEmpty
-                  ? Container(
-                width: 120,
-                height: 120,
-                color: Colors.grey.shade200,
-                child: const Icon(Icons.store, size: 32),
-              )
-                  : Image.network(
-                imageUrl,
-                width: 120,
-                height: 120,
-                fit: BoxFit.cover,
-              ),
-            ),
-            const SizedBox(width: 12),
-
-            // Details
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(0, 12, 0, 12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      name,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: (thumb == null || thumb!.isEmpty)
+                ? Container(
+              width: 80, height: 80,
+              color: Colors.grey.shade200,
+              child: const Icon(Icons.store, size: 28),
+            )
+                : Image.network(thumb!, width: 80, height: 80, fit: BoxFit.cover),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        fontSize: 16, fontWeight: FontWeight.w700)),
+                if (subtitle.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(subtitle,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Row(
-                      children: List.generate(
-                        5,
-                            (i) => Icon(
-                          i < rating ? Icons.star : Icons.star_border,
-                          size: 16,
-                          color: const Color(0xFFFFC107),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+                      style: const TextStyle(color: Colors.black54)),
+                ],
+                if (hoursText.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(hoursText,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 12, color: Colors.black54)),
+                ],
+              ],
             ),
-
-            // Bookmark icon (static display)
-            Padding(
-              padding: const EdgeInsets.all(12.0),
-              child: Icon(Icons.bookmark, color: accent),
-            ),
-          ],
-        ),
+          ),
+          IconButton(
+            tooltip: 'Remove',
+            icon: const Icon(Icons.delete_outline),
+            onPressed: onRemove,
+          ),
+        ],
       ),
     );
   }

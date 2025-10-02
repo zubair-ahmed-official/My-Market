@@ -2,7 +2,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
-
+import 'market_edit_page.dart';
 import '../data/market.dart';
 import '../data/market_repository.dart';
 import 'market_details_page.dart';
@@ -109,17 +109,7 @@ class _MyMarketPageState extends State<MyMarketPage> {
                         if (!mounted) return;
                         Navigator.of(context).push(
                           MaterialPageRoute(
-                            builder: (_) => MarketDetailsPage(
-                              marketId: m.id,
-                              name: m.name,
-                              subtitle: m.subtitle,
-                              description: m.description,
-                              openNow: m.openNow,
-                              hoursText: m.hoursText,
-                              rating: m.rating,
-                              location: m.latLng,
-                              images: m.images,
-                            ),
+                            builder: (_) => MarketEditPage(market: m),
                           ),
                         );
                       } else if (value == 'delete') {

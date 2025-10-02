@@ -123,6 +123,42 @@ class MarketRepository {
     await batch.commit();
   }
 
+  Future<void> updateBoth(
+      String id, {
+        required String name,
+        required String subtitle,
+        required String description,
+        required bool openNow,
+        required String hoursText,
+        required GeoPoint location,
+      }) async {
+    final marketRef = _db.collection('markets').doc(id);
+    final detailsRef = _db.collection('market_details').doc(id);
+
+    // Build the partial updates. Keep only the fields you actually store.
+    final marketUpdate = <String, dynamic>{
+      'name': name,
+      'subtitle': subtitle,
+      'openNow': openNow,
+      'hoursText': hoursText,
+      'location': location, // or {'lat': location.latitude, 'lng': location.longitude}
+      'updatedAt': FieldValue.serverTimestamp(),
+    };
+
+    final detailsUpdate = <String, dynamic>{
+      'description': description,
+      'hoursText': hoursText,
+      'openNow': openNow,
+      'location': location,
+      'updatedAt': FieldValue.serverTimestamp(),
+    };
+
+    final batch = _db.batch();
+    batch.update(marketRef, marketUpdate);
+    batch.set(detailsRef, detailsUpdate, SetOptions(merge: true)); // in case details doc is missing
+    await batch.commit();
+  }
+
 
 
   // ---------------------------------------------------------------------------
