@@ -26,7 +26,7 @@ class _FrontPageState extends State<FrontPage> {
 
   // Filters
   String _selectedType = 'All';
-  double _selectedDistanceKm = 5.0; // increase if you want broader default results
+  double _selectedDistanceKm = 5.0; // broader radius
   final List<String> _types = const ['All', 'Farmers', 'Flea', 'Night', 'Organic'];
 
   @override
@@ -68,8 +68,7 @@ class _FrontPageState extends State<FrontPage> {
     _moveTo(_center, zoom: 15.5);
 
     _posSub = Geolocator.getPositionStream(
-      locationSettings:
-      const LocationSettings(accuracy: LocationAccuracy.best, distanceFilter: 5),
+      locationSettings: const LocationSettings(accuracy: LocationAccuracy.best, distanceFilter: 5),
     ).listen((pos) {
       _me = LatLng(pos.latitude, pos.longitude);
       if (_following) _moveTo(_me!, zoom: _map.camera.zoom);
@@ -95,6 +94,8 @@ class _FrontPageState extends State<FrontPage> {
   Stream<List<_MarketDoc>> _marketsStream() {
     return FirebaseFirestore.instance
         .collection('markets')
+        .where('status', isEqualTo: 'approved')        // 🔑 only approved
+        .orderBy('createdAt', descending: true)        // nice ordering
         .snapshots()
         .map((snap) => snap.docs
         .map((d) => _MarketDoc.fromDoc(d))
@@ -102,7 +103,7 @@ class _FrontPageState extends State<FrontPage> {
         .toList());
   }
 
-  // Filter client-side (for small to moderate data sets).
+  // Filter client-side
   List<_MarketDoc> _applyFilters(List<_MarketDoc> all) {
     var list = all;
 
@@ -112,12 +113,10 @@ class _FrontPageState extends State<FrontPage> {
 
     if (_me != null && _selectedDistanceKm > 0) {
       final dist = const Distance();
-      list = list
-          .where((m) {
+      list = list.where((m) {
         final d = dist.as(LengthUnit.Kilometer, _me!, m.latLng);
         return d <= _selectedDistanceKm;
-      })
-          .toList();
+      }).toList();
     }
 
     return list;
@@ -125,8 +124,7 @@ class _FrontPageState extends State<FrontPage> {
 
   // ---------- Search / Filters popup ----------
   void _openFilterSheet(List<_MarketDoc> allMarkets) {
-    final distanceCtrl =
-    TextEditingController(text: _selectedDistanceKm.toStringAsFixed(1));
+    final distanceCtrl = TextEditingController(text: _selectedDistanceKm.toStringAsFixed(1));
     String tempType = _selectedType;
     final formKey = GlobalKey<FormState>();
 
@@ -155,8 +153,7 @@ class _FrontPageState extends State<FrontPage> {
                   value: tempType,
                   decoration: const InputDecoration(
                       labelText: 'Type', border: OutlineInputBorder()),
-                  items:
-                  _types.map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+                  items: _types.map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
                   onChanged: (v) => tempType = v ?? 'All',
                 ),
 
@@ -164,8 +161,7 @@ class _FrontPageState extends State<FrontPage> {
 
                 TextFormField(
                   controller: distanceCtrl,
-                  keyboardType:
-                  const TextInputType.numberWithOptions(decimal: true),
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
                   decoration: const InputDecoration(
                     labelText: 'Distance (km)',
                     hintText: 'e.g., 5',
@@ -195,7 +191,6 @@ class _FrontPageState extends State<FrontPage> {
                         _selectedDistanceKm = parsed;
                       });
 
-                      // Build filtered results and show them immediately.
                       final results = _applyFilters(allMarkets);
                       Navigator.pop(context);
                       _showResultsSheet(results);
@@ -210,7 +205,7 @@ class _FrontPageState extends State<FrontPage> {
     );
   }
 
-  // Show results list in a bottom sheet; tap → details page.
+  // Show results list
   void _showResultsSheet(List<_MarketDoc> results) {
     showModalBottomSheet(
       context: context,
@@ -246,7 +241,7 @@ class _FrontPageState extends State<FrontPage> {
                 ),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () {
-                  Navigator.pop(context); // close results
+                  Navigator.pop(context);
                   _openDetails(m);
                 },
               );
@@ -257,7 +252,6 @@ class _FrontPageState extends State<FrontPage> {
     );
   }
 
-  // Details navigation
   void _openDetails(_MarketDoc m) {
     Navigator.push(
       context,
@@ -277,13 +271,15 @@ class _FrontPageState extends State<FrontPage> {
     );
   }
 
-  // Also open the filter sheet when the search field is submitted
+  // ---------- Search submit ----------
   Future<void> _onSearchSubmit(String _) async {
-    final all = await FirebaseFirestore.instance.collection('markets').get();
-    final markets = all.docs
-        .map((d) => _MarketDoc.fromDoc(d))
-        .whereType<_MarketDoc>()
-        .toList();
+    final all = await FirebaseFirestore.instance
+        .collection('markets')
+        .where('status', isEqualTo: 'approved')   // 🔑 only approved
+        .orderBy('createdAt', descending: true)
+        .get();
+
+    final markets = all.docs.map((d) => _MarketDoc.fromDoc(d)).whereType<_MarketDoc>().toList();
     _openFilterSheet(markets);
   }
 
@@ -296,7 +292,7 @@ class _FrontPageState extends State<FrontPage> {
           final all = snapshot.data ?? const <_MarketDoc>[];
           final filtered = _applyFilters(all);
 
-          // Map markers (user + markets)
+          // Markers
           final markers = <Marker>[
             if (_me != null)
               Marker(
@@ -326,7 +322,6 @@ class _FrontPageState extends State<FrontPage> {
 
           return Stack(
             children: [
-              // Map
               FlutterMap(
                 mapController: _map,
                 options: MapOptions(
@@ -347,7 +342,7 @@ class _FrontPageState extends State<FrontPage> {
                 ],
               ),
 
-              // Top search bar
+              // Search bar
               Positioned(
                 left: 16,
                 right: 16,
@@ -365,8 +360,7 @@ class _FrontPageState extends State<FrontPage> {
                           decoration: const InputDecoration(
                             hintText: 'Search Markets',
                             border: InputBorder.none,
-                            contentPadding:
-                            EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                            contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
                             prefixIcon: Icon(Icons.search),
                           ),
                         ),
@@ -433,7 +427,6 @@ class _FrontPageState extends State<FrontPage> {
     );
   }
 
-  // Pin widget with tap → details
   Widget _marketPin(_MarketDoc m) {
     return GestureDetector(
       onTap: () => _openDetails(m),
@@ -488,16 +481,11 @@ class _MarketDoc {
 
   LatLng get latLng => LatLng(lat, lng);
 
-  /// Accepts any of:
-  /// - { latLng: {lat, lng}, ... }  (your AddMarketPage format)
-  /// - { lat: x, lng: y, ... }      (legacy format)
-  /// - { latLng: GeoPoint, ... }    (if you ever switch to GeoPoint)
   static _MarketDoc? fromDoc(DocumentSnapshot<Map<String, dynamic>> d) {
     final data = d.data();
     if (data == null) return null;
 
     try {
-      // --- coordinates ---
       double? lat;
       double? lng;
 
@@ -510,18 +498,15 @@ class _MarketDoc {
         lat = ll.latitude;
         lng = ll.longitude;
       } else {
-        // legacy flat fields
         lat = (data['lat'] as num?)?.toDouble();
         lng = (data['lng'] as num?)?.toDouble();
       }
 
       if (lat == null || lng == null) return null;
 
-      // --- images ---
       final imgsRaw = (data['images'] ?? data['imgs'] ?? data['gallery'] ?? []) as List?;
       final images = imgsRaw?.map((e) => e.toString()).toList() ?? const <String>[];
 
-      // --- types (support single 'type' string or 'types' list) ---
       final List<String> types;
       if (data['types'] is List) {
         types = (data['types'] as List).map((e) => e.toString()).toList();
@@ -531,7 +516,6 @@ class _MarketDoc {
         types = const <String>[];
       }
 
-      // --- rating safe cast ---
       final rating = (data['rating'] is int)
           ? (data['rating'] as int).toDouble()
           : (data['rating'] as num?)?.toDouble() ?? 0.0;
@@ -551,7 +535,7 @@ class _MarketDoc {
         address: data['address'] as String?,
       );
     } catch (_) {
-      return null; // skip malformed docs safely
+      return null;
     }
   }
 }

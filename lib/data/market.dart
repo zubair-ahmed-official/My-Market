@@ -15,6 +15,7 @@ class Market {
   final List<String> images;
   final String type;
   final bool featured;
+  final String status;
 
   // NEW: keep the structured hours map you save from AddMarketPage
   final Map<String, dynamic>? hours;
@@ -32,6 +33,7 @@ class Market {
     required this.type,
     required this.featured,
     required this.hours,
+    required this.status,
   });
 
   factory Market.fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
@@ -65,6 +67,7 @@ class Market {
       type: (d['type'] ?? '') as String,
       featured: (d['featured'] ?? false) as bool,
       hours: d['hours'] == null ? null : Map<String, dynamic>.from(d['hours']),
+      status: d['status'] ?? 'pending',
     );
   }
 

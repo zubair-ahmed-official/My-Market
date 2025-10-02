@@ -12,9 +12,10 @@ class MarketRepository {
       _db.collection('markets');
 
   // ---------------------------------------------------------------------------
-  // Search by name/keywords. Always return only APPROVED markets.
+  // Search by name/keywords (APPROVED ONLY).
   // When filter is empty, show latest approved markets.
-  // NOTE: The arrayContains + equality query may require a composite index.
+  // NOTE: nameKeywords arrayContains + another where/orderBy can require a
+  // composite index in Firestore.
   // ---------------------------------------------------------------------------
   Stream<List<Market>> streamSearch(String filter, {int limit = 100}) {
     final f = filter.trim().toLowerCase();
@@ -25,7 +26,7 @@ class MarketRepository {
           .orderBy('createdAt', descending: true)
           .limit(limit)
           .snapshots()
-          .map((s) => s.docs.map((d) => Market.fromDoc(d)).toList());
+          .map((s) => s.docs.map(Market.fromDoc).toList());
     }
 
     return _col
@@ -33,11 +34,11 @@ class MarketRepository {
         .where('nameKeywords', arrayContains: f)
         .limit(limit)
         .snapshots()
-        .map((s) => s.docs.map((d) => Market.fromDoc(d)).toList());
+        .map((s) => s.docs.map(Market.fromDoc).toList());
   }
 
   // ---------------------------------------------------------------------------
-  // Featured (approved only)
+  // Featured (APPROVED ONLY).
   // ---------------------------------------------------------------------------
   Stream<List<Market>> streamFeatured({int limit = 12}) {
     return _col
@@ -49,12 +50,25 @@ class MarketRepository {
   }
 
   // ---------------------------------------------------------------------------
-  // All (approved only), ordered by name
+  // All approved, ordered by createdAt (newest first).
+  // Use this for “See all markets”.
   // ---------------------------------------------------------------------------
   Stream<List<Market>> streamApprovedAll({int limit = 200}) {
     return _col
-        .where('status', isEqualTo: 'approved')        // <-- important
-        .orderBy('createdAt', descending: true)        // nice ordering
+        .where('status', isEqualTo: 'approved')
+        .orderBy('createdAt', descending: true)
+        .limit(limit)
+        .snapshots()
+        .map((s) => s.docs.map(Market.fromDoc).toList());
+  }
+
+  // ---------------------------------------------------------------------------
+  // All approved for Map Markers (no ordering needed).
+  // Use this stream in your map page to show markers.
+  // ---------------------------------------------------------------------------
+  Stream<List<Market>> streamAllApprovedForMap({int limit = 500}) {
+    return _col
+        .where('status', isEqualTo: 'approved')
         .limit(limit)
         .snapshots()
         .map((s) => s.docs.map(Market.fromDoc).toList());
@@ -62,25 +76,23 @@ class MarketRepository {
 
   // ---------------------------------------------------------------------------
   // Fetch markets by document IDs.
-  // NOTE: This does not filter by status intentionally, since you may want to
-  //       fetch a set of IDs (e.g., a user's saved list). If you only want
-  //       approved ones, filter after mapping.
+  // NOTE: This does not filter by status intentionally—filter afterwards if you
+  //       only want approved results.
   // ---------------------------------------------------------------------------
   Future<List<Market>> fetchByIds(List<String> ids) async {
     if (ids.isEmpty) return [];
     final List<Market> out = [];
     for (var i = 0; i < ids.length; i += 10) {
       final chunk = ids.sublist(i, i + 10 > ids.length ? ids.length : i + 10);
-      final snap = await _col
-          .where(FieldPath.documentId, whereIn: chunk)
-          .get();
+      final snap =
+      await _col.where(FieldPath.documentId, whereIn: chunk).get();
       out.addAll(snap.docs.map(Market.fromDoc));
     }
     return out;
   }
 
   // ---------------------------------------------------------------------------
-  // Saved IDs for a user (unchanged)
+  // Saved IDs for a user (unchanged).
   // ---------------------------------------------------------------------------
   Stream<List<String>> streamSavedIds(String uid) {
     return _db
@@ -91,44 +103,58 @@ class MarketRepository {
         .map((s) => s.docs.map((d) => d.id).toList());
   }
 
+  // lib/data/market_repository.dart
+  Stream<List<Market>> streamMyMarkets(String uid) {
+    return _col
+        .where('ownerUid', isEqualTo: uid) // only markets added by the organizer
+        .snapshots()
+        .map((s) => s.docs.map(Market.fromDoc).toList());
+  }
+
+  Future<void> deleteBoth(String marketId) async {
+    final batch = _db.batch();
+    final marketRef = _db.collection('markets').doc(marketId);
+    final detailsRef = _db.collection('market_details').doc(marketId);
+
+    // It’s ok to batch.delete() even if a doc may not exist.
+    batch.delete(marketRef);
+    batch.delete(detailsRef);
+
+    await batch.commit();
+  }
+
+
+
   // ---------------------------------------------------------------------------
-  // Proximity search (approved only), optional type filter.
-  // For schema compatibility, we fetch APPROVED candidates then filter client-side:
-  //   - distance (<= distanceKm)
-  //   - type (matches Market.type string if provided)
-  // Good for small/medium collections; for large sets, add a geohash index.
+  // Proximity search (APPROVED ONLY), optional type filter.
+  // Fetch approved candidates then filter client-side by distance and type.
+  // Good for small/medium collections; for large sets consider geohash indexing.
   // ---------------------------------------------------------------------------
   Future<List<Market>> searchByTypeWithin({
     String? type,                // null => all types
-    required double distanceKm,  // distance in kilometers
+    required double distanceKm,  // radius in kilometers
     required double lat,
     required double lng,
-    int hardLimit = 200,         // guardrail to cap client-side filtering load
+    int hardLimit = 200,         // cap client-side workload
   }) async {
-    // Load only APPROVED candidates from Firestore
     final snap = await _col
         .where('status', isEqualTo: 'approved')
         .limit(hardLimit)
         .get();
 
     final center = LatLng(lat, lng);
-
-    // Convert to models
     final all = snap.docs.map(Market.fromDoc).toList();
 
-    // Filter by type (if provided) and distance (km)
     final filtered = all.where((m) {
       if (type != null && type.trim().isNotEmpty) {
-        if ((m.type).trim().isEmpty) return false;
         if (m.type.trim().toLowerCase() != type.trim().toLowerCase()) {
           return false;
         }
       }
-      final meters = _distance(center, m.latLng); // Distance.call operator returns meters
+      final meters = _distance(center, m.latLng); // returns meters
       return (meters / 1000.0) <= distanceKm;
     }).toList();
 
-    // Sort by distance ascending
     filtered.sort((a, b) {
       final da = _distance(center, a.latLng);
       final db = _distance(center, b.latLng);

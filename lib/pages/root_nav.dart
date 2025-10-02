@@ -9,7 +9,8 @@ import 'market_listings_page.dart';
 import 'notifications_page.dart';
 import 'saved_markets_page.dart';
 import 'add_market_page.dart';
-import 'admin_panel_page.dart'; // <-- make sure this page exists
+import 'admin_panel_page.dart';
+import 'my_market_page.dart'; // ✅ NEW
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -63,7 +64,8 @@ class _RootNavState extends State<RootNav> {
     }
 
     try {
-      final snap = await FirebaseFirestore.instance.collection('users').doc(uid).get();
+      final snap =
+      await FirebaseFirestore.instance.collection('users').doc(uid).get();
       if (!mounted) return;
       setState(() {
         _user = snap.exists ? AppUser.fromDoc(snap) : null;
@@ -134,8 +136,19 @@ class _RootNavState extends State<RootNav> {
               },
             ),
 
-            // --- Only organizers see this ---
-            if (!_loadingUser && _isOrganizer)
+            // --- Organizers-only options ---
+            if (!_loadingUser && _isOrganizer) ...[
+              ListTile(
+                leading: const Icon(Icons.store_mall_directory),
+                title: const Text('My Market'),                 // ✅ NEW
+                subtitle: const Text('View & manage your markets'),
+                onTap: () {
+                  Navigator.pop(context);
+                  Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => MyMarketPage()),
+                  );
+                },
+              ),
               ListTile(
                 leading: const Icon(Icons.add_business),
                 title: const Text('Add Market'),
@@ -148,8 +161,9 @@ class _RootNavState extends State<RootNav> {
                   );
                 },
               ),
+            ],
 
-            // --- Only admins see this ---
+            // --- Admin-only option ---
             if (!_loadingUser && _isAdmin)
               ListTile(
                 leading: const Icon(Icons.verified_user),
@@ -211,7 +225,8 @@ class _RootNavState extends State<RootNav> {
         ),
         actions: [
           IconButton(
-            icon: const Icon(Icons.menu_rounded, size: 28, color: Color(0xFF6FB23A)),
+            icon: const Icon(Icons.menu_rounded,
+                size: 28, color: Color(0xFF6FB23A)),
             onPressed: _openMenu,
           ),
         ],
