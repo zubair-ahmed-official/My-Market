@@ -6,6 +6,10 @@ admin.initializeApp();
 const db = admin.firestore();
 const fcm = admin.messaging();
 
+/** ------------------------------------------------------------------ */
+/** Utilities                                                          */
+/** ------------------------------------------------------------------ */
+
 /**
  * Add an in-app inbox notification for a user.
  * Collection: users/{uid}/notifications
@@ -55,6 +59,66 @@ function distanceKm(aLat, aLng, bLat, bLng) {
   return 2 * R * Math.asin(Math.sqrt(s1));
 }
 
+/** Normalize roles field (can be string/array/undefined) to an array */
+function normalizeRoles(u) {
+  const r = (u && u.roles) ? u.roles : undefined;
+  if (Array.isArray(r)) return r.slice();
+  if (typeof r === 'string' && r) return [r];
+  return [];
+}
+
+/**
+ * Promote a user to organizer if not already, and clear the request flag.
+ * Returns true if the promotion happened in this call.
+ */
+async function promoteOrganizerIfNeeded(uid) {
+  let promoted = false;
+  await db.runTransaction(async (tx) => {
+    const userRef = db.collection('users').doc(uid);
+    const snap = await tx.get(userRef);
+    const u = snap.data() || {};
+    const roles = normalizeRoles(u);
+
+    if (!roles.includes('organizer')) {
+      roles.push('organizer');
+      promoted = true;
+    }
+
+    tx.set(
+      userRef,
+      {
+        roles,
+        organizerRequested: false,
+        organizerApprovedAt: admin.firestore.FieldValue.serverTimestamp(),
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      },
+      { merge: true }
+    );
+  });
+  return promoted;
+}
+
+/** Send the "You're now an organizer" inbox + FCM notification */
+async function notifyCongratsOrganizer(uid) {
+  const title = 'You are now an organizer 🎉';
+  const body = 'Congratulations! You are a Market organizer now.';
+
+  await addInbox(uid, { type: 'system', title, body });
+
+  const tokens = await tokensForUsers([uid]);
+  if (tokens.length > 0) {
+    await fcm.sendMulticast({
+      tokens,
+      notification: { title, body },
+      data: { type: 'system', role: 'organizer' },
+    });
+  }
+}
+
+/** ------------------------------------------------------------------ */
+/** Triggers                                                            */
+/** ------------------------------------------------------------------ */
+
 /**
  * 1) Notify ADMINS when a new market is created with status === 'pending'
  *    Triggers on markets/{marketId} creation.
@@ -66,12 +130,17 @@ exports.notifyAdminsOnPending = functions.firestore
     const status = d.status || 'pending';
     if (status !== 'pending') return;
 
-    // Find admins (users where roles array contains 'admin')
-    const adminsSnap = await db
-      .collection('users')
-      .where('roles', 'array-contains', 'admin')
-      .get();
-    const adminUids = adminsSnap.docs.map((doc) => doc.id);
+    // Find admins – support roles as array or string
+    const [byArray, byString] = await Promise.all([
+      db.collection('users').where('roles', 'array-contains', 'admin').get(),
+      db.collection('users').where('roles', '==', 'admin').get(),
+    ]);
+    const adminUids = [
+      ...new Set([
+        ...byArray.docs.map((doc) => doc.id),
+        ...byString.docs.map((doc) => doc.id),
+      ]),
+    ];
     if (adminUids.length === 0) return;
 
     const tokens = await tokensForUsers(adminUids);
@@ -106,28 +175,30 @@ exports.notifyAdminsOnPending = functions.firestore
 /**
  * 2) Notify the ORGANIZER when a market moves from pending -> approved/rejected
  *    Triggers on markets/{marketId} update.
+ *    Also promotes the owner to organizer on approval and sends a "Congrats" notification.
  */
 exports.notifyOwnerOnDecision = functions.firestore
   .document('markets/{marketId}')
   .onUpdate(async (change, context) => {
     const before = change.before.data() || {};
-    const after = change.after.data() || {};
+    const theAfter = change.after.data() || {};
 
     const wasPending = (before.status || 'pending') === 'pending';
-    const nowStatus = after.status;
+    const nowStatus = theAfter.status;
     const decisionHappened =
       wasPending && (nowStatus === 'approved' || nowStatus === 'rejected');
     if (!decisionHappened) return;
 
-    const ownerUid = after.ownerUid;
+    const ownerUid = theAfter.ownerUid;
     if (!ownerUid) return;
 
+    // 2a) Notify owner about the market decision (inbox + push)
     const tokens = await tokensForUsers([ownerUid]);
     const approved = nowStatus === 'approved';
     const title = approved
       ? 'Your market was approved 🎉'
       : 'Your market was rejected';
-    const body = `${after.name || 'Your market'} has been ${nowStatus}.`;
+    const body = `${theAfter.name || 'Your market'} has been ${nowStatus}.`;
 
     await addInbox(ownerUid, {
       type: 'organizer',
@@ -147,6 +218,14 @@ exports.notifyOwnerOnDecision = functions.firestore
           status: nowStatus,
         },
       });
+    }
+
+    // 2b) If approved, promote user to organizer (if needed) and send "Congrats" notification
+    if (approved) {
+      const promoted = await promoteOrganizerIfNeeded(ownerUid);
+      if (promoted) {
+        await notifyCongratsOrganizer(ownerUid);
+      }
     }
   });
 
@@ -175,11 +254,11 @@ exports.notifyNearbyOnApproved = functions.firestore
     if (marketLat == null || marketLng == null) return;
 
     // Pull a capped set of users who have a lastLocation to filter in memory.
-    // For large scale, migrate to geohash-based geoqueries (e.g., geofirestore).
+    // For scale, migrate to geohash-based geoqueries.
     const usersSnap = await db
       .collection('users')
       .where('lastLocation', '!=', null)
-      .limit(2000) // safety cap to avoid huge scans
+      .limit(2000)
       .get();
 
     const nearbyUids = [];

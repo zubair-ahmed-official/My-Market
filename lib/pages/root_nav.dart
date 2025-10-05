@@ -11,6 +11,7 @@ import 'saved_markets_page.dart';
 import 'add_market_page.dart';
 import 'admin_panel_page.dart';
 import 'my_market_page.dart'; // ✅ NEW
+import 'become_organizer_action.dart';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -29,6 +30,7 @@ class _RootNavState extends State<RootNav> {
 
   AppUser? _user;             // holds the current user's profile (+ roles)
   bool _loadingUser = true;   // guard while fetching role(s)
+  bool _organizerRequested = false; // track pending request for menu item
   StreamSubscription<User?>? _authSub; // watch login/logout and refresh
 
   // Tab pages (body only)
@@ -58,6 +60,7 @@ class _RootNavState extends State<RootNav> {
       if (!mounted) return;
       setState(() {
         _user = null;
+        _organizerRequested = false;
         _loadingUser = false;
       });
       return;
@@ -69,12 +72,15 @@ class _RootNavState extends State<RootNav> {
       if (!mounted) return;
       setState(() {
         _user = snap.exists ? AppUser.fromDoc(snap) : null;
+        _organizerRequested =
+            (snap.data()?['organizerRequested'] as bool?) ?? false;
         _loadingUser = false;
       });
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _user = null;
+        _organizerRequested = false;
         _loadingUser = false;
       });
     }
@@ -95,6 +101,55 @@ class _RootNavState extends State<RootNav> {
     if (r is List) return r.contains('organizer');
     if (r is String) return r == 'organizer';
     return false;
+  }
+
+  // Submit organizer request: show popup -> write request -> go to AddMarketPage
+  Future<void> _requestOrganizer() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Become an organizer?'),
+        content: const Text(
+          'Organizers can create and manage markets.\n'
+              'We will send your request to an admin for review.\n'
+              'After this, you will add your first market (a separate pending).',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Request')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+
+    try {
+      await FirebaseFirestore.instance.collection('users').doc(uid).set({
+        'organizerRequested': true,
+        'organizerRequestedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+
+      if (!mounted) return;
+      setState(() => _organizerRequested = true);
+
+      // Optional user feedback
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Organizer request sent. Now add your market.')),
+      );
+
+      // Redirect to Add Market (separate pending)
+      Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => const AddMarketPage()),
+      );
+    } on FirebaseException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not submit request: ${e.message ?? e.code}')),
+      );
+    }
   }
 
   void _openMenu() {
@@ -136,11 +191,24 @@ class _RootNavState extends State<RootNav> {
               },
             ),
 
+            // Become Organizer option for regular users (not admin/organizer)
+            // Show ONLY when there is NO pending request (clean UI)
+            if (!_loadingUser && !_isOrganizer && !_isAdmin && !_organizerRequested) ...[
+              ListTile(
+                leading: Icon(Icons.workspace_premium_outlined, color: _brand),
+                title: const Text('Become Organizer'),
+                onTap: () async {
+                  Navigator.pop(context);
+                  await _requestOrganizer();
+                },
+              ),
+            ],
+
             // --- Organizers-only options ---
             if (!_loadingUser && _isOrganizer) ...[
               ListTile(
                 leading: const Icon(Icons.store_mall_directory),
-                title: const Text('My Market'),                 // ✅ NEW
+                title: const Text('My Market'),
                 subtitle: const Text('View & manage your markets'),
                 onTap: () {
                   Navigator.pop(context);
@@ -224,6 +292,7 @@ class _RootNavState extends State<RootNav> {
           ],
         ),
         actions: [
+          const BecomeOrganizerAction(),
           IconButton(
             icon: const Icon(Icons.menu_rounded,
                 size: 28, color: Color(0xFF6FB23A)),

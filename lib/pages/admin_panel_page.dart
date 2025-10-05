@@ -73,7 +73,7 @@ class _AdminPanelPageState extends State<AdminPanelPage> {
       batch.set(notifRef, {
         'title': title,
         'body': body,
-        'type': 'organizer',     // tag for UI
+        'type': 'organizer', // tag for UI
         'marketId': id,
         'read': false,
         'createdAt': now,
@@ -81,6 +81,58 @@ class _AdminPanelPageState extends State<AdminPanelPage> {
     }
 
     await batch.commit();
+
+    // If APPROVED, promote the owner to organizer in /users (client-side write).
+    // This is safe & idempotent and runs only after the market is approved.
+    if (status == 'approved' && ownerUid.isNotEmpty) {
+      try {
+        await db.runTransaction((tx) async {
+          final userRef = db.collection('users').doc(ownerUid);
+          final userSnap = await tx.get(userRef);
+          final data = userSnap.data() ?? {};
+
+          // roles can be missing, a string, or an array
+          List<dynamic> roles = [];
+          final raw = data['roles'];
+          if (raw is List) {
+            roles = List<dynamic>.from(raw);
+          } else if (raw is String && raw.isNotEmpty) {
+            roles = [raw];
+          }
+
+          if (!roles.contains('organizer')) {
+            roles.add('organizer');
+          }
+
+          tx.set(
+            userRef,
+            {
+              'roles': roles,
+              'organizerRequested': false,
+              'organizerApprovedAt': FieldValue.serverTimestamp(),
+              'updatedAt': FieldValue.serverTimestamp(),
+            },
+            SetOptions(merge: true),
+          );
+        });
+      } on FirebaseException catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(ctx).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Approved, but role update failed by rules: ${e.message ?? e.code}',
+              ),
+            ),
+          );
+        }
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(ctx).showSnackBar(
+            SnackBar(content: Text('Approved, role update failed: $e')),
+          );
+        }
+      }
+    }
 
     if (mounted) {
       ScaffoldMessenger.of(ctx)
@@ -147,9 +199,10 @@ class _AdminPanelPageState extends State<AdminPanelPage> {
               return ListTile(
                 leading: const Icon(Icons.store),
                 title: Text(d['name'] ?? '(no name)'),
-                subtitle: Text('By: ${d['ownerUid'] ?? '-'}  •  ${d['type'] ?? ''}'),
+                subtitle:
+                Text('By: ${d['ownerUid'] ?? '-'}  •  ${d['type'] ?? ''}'),
                 onTap: () async {
-                  // Navigate to details view for context (if you want)
+                  // Navigate to details view for context (optional)
                   final full = await FirebaseFirestore.instance
                       .collection('markets')
                       .doc(id)

@@ -207,7 +207,6 @@ class _AddMarketPageState extends State<AddMarketPage> {
         'updatedAt': now,
       });
 
-
       await batch.commit();
 
       if (!mounted) return;
