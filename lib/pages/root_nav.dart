@@ -12,6 +12,7 @@ import 'add_market_page.dart';
 import 'admin_panel_page.dart';
 import 'my_market_page.dart'; // ✅ NEW
 import 'become_organizer_action.dart';
+import 'admin_users_roles_page.dart'; // ✅ NEW: admin users/roles page
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -134,12 +135,10 @@ class _RootNavState extends State<RootNav> {
       if (!mounted) return;
       setState(() => _organizerRequested = true);
 
-      // Optional user feedback
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Organizer request sent. Now add your market.')),
       );
 
-      // Redirect to Add Market (separate pending)
       Navigator.push(
         context,
         MaterialPageRoute(builder: (_) => const AddMarketPage()),
@@ -191,8 +190,7 @@ class _RootNavState extends State<RootNav> {
               },
             ),
 
-            // Become Organizer option for regular users (not admin/organizer)
-            // Show ONLY when there is NO pending request (clean UI)
+            // Become Organizer option for regular users (not admin/organizer) — only when no pending request
             if (!_loadingUser && !_isOrganizer && !_isAdmin && !_organizerRequested) ...[
               ListTile(
                 leading: Icon(Icons.workspace_premium_outlined, color: _brand),
@@ -231,8 +229,8 @@ class _RootNavState extends State<RootNav> {
               ),
             ],
 
-            // --- Admin-only option ---
-            if (!_loadingUser && _isAdmin)
+            // --- Admin-only options ---
+            if (!_loadingUser && _isAdmin) ...[
               ListTile(
                 leading: const Icon(Icons.verified_user),
                 title: const Text('Admin Panel'),
@@ -244,6 +242,19 @@ class _RootNavState extends State<RootNav> {
                   );
                 },
               ),
+              // ✅ NEW: Users & Roles management (admin only)
+              ListTile(
+                leading: const Icon(Icons.group),
+                title: const Text('Manage Users & Roles'),
+                subtitle: const Text('Promote/revoke organizer, remove users'),
+                onTap: () {
+                  Navigator.pop(context);
+                  Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const AdminUsersRolesPage()),
+                  );
+                },
+              ),
+            ],
 
             if (_loadingUser)
               const Padding(
