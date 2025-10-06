@@ -1,10 +1,11 @@
 // lib/pages/add_market_page.dart
 import 'dart:typed_data';
-// import 'package:firebase_storage/firebase_storage.dart';
-// import 'package:image_picker/image_picker.dart';
+import 'dart:io';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_storage/firebase_storage.dart';               // ✅ storage
+import 'package:image_picker/image_picker.dart';                       // ✅ picker
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -34,8 +35,8 @@ class _AddMarketPageState extends State<AddMarketPage> {
   String _selectedType = _types.first;
 
   // Images
-  // final ImagePicker _picker = ImagePicker();
-  // final List<XFile> _pickedImages = [];
+  final ImagePicker _picker = ImagePicker();                           // ✅
+  final List<XFile> _pickedImages = [];                                // ✅
 
   // Map
   final _mapController = MapController();
@@ -90,33 +91,49 @@ class _AddMarketPageState extends State<AddMarketPage> {
     return n >= s && n < e;
   }
 
-  // Future<List<String>> _uploadImages(String marketId) async {
-  //   if (_pickedImages.isEmpty) return const <String>[];
-  //   final storage = FirebaseStorage.instance;
-  //   final urls = <String>[];
-  //
-  //   for (final x in _pickedImages) {
-  //     final name = DateTime.now().millisecondsSinceEpoch.toString();
-  //     final ref = storage.ref().child('markets/$marketId/photos/$name.jpg');
-  //
-  //     final bytes = await x.readAsBytes();
-  //     final task = await ref.putData(
-  //       Uint8List.fromList(bytes),
-  //       SettableMetadata(contentType: 'image/jpeg'),
-  //     );
-  //     urls.add(await task.ref.getDownloadURL());
-  //   }
-  //   return urls;
-  // }
+  // ---------- Images: pick + upload ----------
+  Future<void> _pickImages() async {
+    final files = await _picker.pickMultiImage(imageQuality: 85);
+    if (files.isNotEmpty) {
+      setState(() => _pickedImages.addAll(files));
+    }
+  }
 
-  // Future<void> _pickImages() async {
-  //   final files = await _picker.pickMultiImage(imageQuality: 85);
-  //   if (files.isNotEmpty) {
-  //     setState(() {
-  //       _pickedImages.addAll(files);
-  //     });
-  //   }
-  // }
+  Future<List<String>> _uploadImages(String marketId) async {
+    if (_pickedImages.isEmpty) return const <String>[];
+
+    final storage = FirebaseStorage.instance;
+    final urls = <String>[];
+
+    // Upload sequentially to keep memory usage down & ensure awaited order
+    for (final x in _pickedImages) {
+      try {
+        final bytes = await x.readAsBytes();
+
+        // make a stable unique filename
+        final fileName =
+            '${DateTime.now().millisecondsSinceEpoch}_${x.name.hashCode}.jpg';
+
+        final ref = storage.ref().child('markets/$marketId/photos/$fileName');
+
+        // Upload and then read the URL **from the returned snapshot's ref**
+        final meta = SettableMetadata(contentType: 'image/jpeg');
+        final snapshot = await ref.putData(bytes, meta);
+
+        final url = await snapshot.ref.getDownloadURL(); // ✅ avoids not-found
+        urls.add(url);
+      } catch (e) {
+        // If one image fails, continue with others but surface a message.
+        debugPrint('Image upload failed: $e');
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Photo upload failed for one image: $e')),
+          );
+        }
+      }
+    }
+    return urls;
+  }
 
   Future<void> _saveMarket() async {
     await _ensureLoggedIn();
@@ -160,11 +177,10 @@ class _AddMarketPageState extends State<AddMarketPage> {
 
       final computedOpenNow = _openDaily && _isOpenNowLocal(_openAt, _closeAt);
 
-      // final imageUrls = await _uploadImages(marketId);
+      // ✅ Upload images first, get their URLs
+      final imageUrls = await _uploadImages(marketId);
 
       final batch = db.batch();
-
-      // ... inside _saveMarket()
       final uid = FirebaseAuth.instance.currentUser!.uid;
 
       batch.set(newRef, {
@@ -177,12 +193,12 @@ class _AddMarketPageState extends State<AddMarketPage> {
         'featured': false,
         'type': type,
         'latLng': {'lat': lat, 'lng': lng},
-        'images': [],                   // or your uploaded list
+        'images': imageUrls,                 // ✅ stored images
         'hoursText': hoursText,
         'hours': hoursMap,
         'nameKeywords': keywords,
-        'ownerUid': uid,                // NEW
-        'status': 'pending',            // NEW (key to moderation)
+        'ownerUid': uid,
+        'status': 'pending',
         'approvedBy': null,
         'approvedAt': null,
         'createdAt': now,
@@ -199,10 +215,10 @@ class _AddMarketPageState extends State<AddMarketPage> {
         'type': type,
         'location': {'lat': lat, 'lng': lng},
         'amenities': [],
-        'photos': [],
+        'photos': imageUrls,                 // ✅ stored photos (detail doc)
         'contact': {'phone': '', 'email': '', 'website': ''},
-        'ownerUid': uid,                // NEW
-        'status': 'pending',            // NEW
+        'ownerUid': uid,
+        'status': 'pending',
         'createdAt': now,
         'updatedAt': now,
       });
@@ -316,59 +332,82 @@ class _AddMarketPageState extends State<AddMarketPage> {
             ),
             const Divider(height: 24),
 
+            // ---- Photos UI ----
             Row(
               children: [
-                // ElevatedButton.icon(
-                //   icon: const Icon(Icons.photo_library),
-                //   label: const Text('Add Photos'),
-                //   style: ElevatedButton.styleFrom(
-                //     backgroundColor: _brand,
-                //     foregroundColor: Colors.white,
-                //   ),
-                //   // onPressed: _pickImages,
-                // ),
+                ElevatedButton.icon(
+                  icon: const Icon(Icons.photo_library),
+                  label: const Text('Add Photos'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: _brand,
+                    foregroundColor: Colors.white,
+                  ),
+                  onPressed: _pickImages,
+                ),
                 const SizedBox(width: 12),
-                // Text(
-                //   _pickedImages.isEmpty
-                //       ? 'No images selected'
-                //       : '${_pickedImages.length} selected',
-                // ),
+                Text(
+                  _pickedImages.isEmpty
+                      ? 'No images selected'
+                      : '${_pickedImages.length} selected',
+                ),
               ],
             ),
             const SizedBox(height: 10),
 
-            // if (_pickedImages.isNotEmpty)
-            //   SizedBox(
-            //     height: 86,
-            //     child: ListView.separated(
-            //       scrollDirection: Axis.horizontal,
-            //       itemCount: _pickedImages.length,
-            //       separatorBuilder: (_, __) => const SizedBox(width: 8),
-            //       itemBuilder: (_, i) => FutureBuilder<Uint8List>(
-            //         future: _pickedImages[i].readAsBytes(),
-            //         builder: (context, snap) {
-            //           if (!snap.hasData) {
-            //             return const SizedBox(
-            //               width: 86,
-            //               height: 86,
-            //               child: Center(
-            //                 child: CircularProgressIndicator(strokeWidth: 2),
-            //               ),
-            //             );
-            //           }
-            //           return ClipRRect(
-            //             borderRadius: BorderRadius.circular(10),
-            //             child: Image.memory(
-            //               snap.data!,
-            //               width: 86,
-            //               height: 86,
-            //               fit: BoxFit.cover,
-            //             ),
-            //           );
-            //         },
-            //       ),
-            //     ),
-            //   ),
+            if (_pickedImages.isNotEmpty)
+              SizedBox(
+                height: 86,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: _pickedImages.length,
+                  separatorBuilder: (_, __) => const SizedBox(width: 8),
+                  itemBuilder: (_, i) => FutureBuilder<Uint8List>(
+                    future: _pickedImages[i].readAsBytes(),
+                    builder: (context, snap) {
+                      if (!snap.hasData) {
+                        return const SizedBox(
+                          width: 86,
+                          height: 86,
+                          child: Center(
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                        );
+                      }
+                      return Stack(
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(10),
+                            child: Image.memory(
+                              snap.data!,
+                              width: 86,
+                              height: 86,
+                              fit: BoxFit.cover,
+                            ),
+                          ),
+                          Positioned(
+                            top: 4,
+                            right: 4,
+                            child: InkWell(
+                              onTap: () => setState(() {
+                                _pickedImages.removeAt(i);
+                              }),
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  color: Colors.black54,
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                padding: const EdgeInsets.all(2),
+                                child: const Icon(Icons.close,
+                                    size: 16, color: Colors.white),
+                              ),
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+              ),
 
             const SizedBox(height: 16),
 

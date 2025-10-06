@@ -30,24 +30,24 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  url_launcher: ^6.2.5
+
+  # Firebase (compatible set you’re already using)
   firebase_core: ^4.0.0
-  firebase_auth: ^6.0.1
   cloud_firestore: ^6.0.0
+  firebase_auth: ^6.1.0
+  firebase_storage: ^13.0.2
+  firebase_messaging: ^16.0.0
+
+  # Other deps
+  url_launcher: ^6.3.0
   flutter_map: ^8.2.1
   latlong2: 0.9.1
   geolocator: ^14.0.2
   flutter_map_location_marker: ^10.1.0
   share_plus: ^10.0.0
-  firebase_messaging: ^16.0.0
-  flutter_local_notifications: ^19.4.2
-#  image_picker: ^1.1.2
-#  firebase_storage: ^12.3.0
-
-
-  # The following adds the Cupertino Icons font to your application.
-  # Use with the CupertinoIcons class for iOS style icons.
+  image_picker: ^1.1.2
   cupertino_icons: ^1.0.8
+
 
 dev_dependencies:
   flutter_test:
