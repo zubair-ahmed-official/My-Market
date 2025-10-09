@@ -1,15 +1,18 @@
 // lib/pages/add_market_page.dart
 import 'dart:typed_data';
 import 'dart:io';
+import 'dart:convert';
+import 'package:http/http.dart' as http;
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:firebase_storage/firebase_storage.dart';               // ✅ storage
-import 'package:image_picker/image_picker.dart';                       // ✅ picker
+import 'package:firebase_storage/firebase_storage.dart'; // storage
+import 'package:image_picker/image_picker.dart';         // picker
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:geocoding/geocoding.dart' as geo;        // geocoding
 
 class AddMarketPage extends StatefulWidget {
   const AddMarketPage({super.key});
@@ -25,18 +28,30 @@ class _AddMarketPageState extends State<AddMarketPage> {
   final _subtitleCtrl = TextEditingController();
   final _descCtrl = TextEditingController();
 
+  // Manual address input
+  final TextEditingController _addressCtrl = TextEditingController();
+  bool _manualAddress = false;
+  bool _searchingAddress = false; // UI spinner for forward search
+
   // Opening hours
   bool _openDaily = true;
   TimeOfDay _openAt = const TimeOfDay(hour: 9, minute: 0);
   TimeOfDay _closeAt = const TimeOfDay(hour: 16, minute: 0);
 
+  // Recurring (weekly) range
+  bool _weekly = false;        // when true, use weekly day range instead of "daily"
+  int _startDow = 1;           // 1..7 (Mon..Sun)
+  int _endDow = 5;             // 1..7 (Mon..Sun)
+  int _addrReq = 0;            // guards stale reverse-geocode responses
+
   // Market type dropdown
-  static const _types = <String>['Farmers', 'Flea', 'Night', 'Organic'];
+  static const _types = <String>[ 'Farmers', 'Flea', 'Night', 'Organic', 'Coffee Market', 'Clothes Market',
+    'Food Van', 'School Fare', 'Garage Sale'];
   String _selectedType = _types.first;
 
   // Images
-  final ImagePicker _picker = ImagePicker();                           // ✅
-  final List<XFile> _pickedImages = [];                                // ✅
+  final ImagePicker _picker = ImagePicker();
+  final List<XFile> _pickedImages = [];
 
   // Map
   final _mapController = MapController();
@@ -44,7 +59,18 @@ class _AddMarketPageState extends State<AddMarketPage> {
   LatLng _center = LatLng(-42.8821, 147.3272); // Hobart default
   LatLng? _selected;
 
+  // Reverse geocode
+  String? _selectedAddress;
+  bool _resolvingAddress = false;
+
   bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // rebuild so the search icon enablement follows text changes
+    _addressCtrl.addListener(() => setState(() {}));
+  }
 
   Future<void> _ensureLoggedIn() async {
     final auth = FirebaseAuth.instance;
@@ -58,6 +84,7 @@ class _AddMarketPageState extends State<AddMarketPage> {
     _nameCtrl.dispose();
     _subtitleCtrl.dispose();
     _descCtrl.dispose();
+    _addressCtrl.dispose();
     super.dispose();
   }
 
@@ -91,7 +118,170 @@ class _AddMarketPageState extends State<AddMarketPage> {
     return n >= s && n < e;
   }
 
-  // ---------- Images: pick + upload ----------
+  static const _dowNames = <int, String>{
+    1: 'Mon', 2: 'Tue', 3: 'Wed', 4: 'Thu', 5: 'Fri', 6: 'Sat', 7: 'Sun'
+  };
+
+  List<int> _daysBetweenInclusive(int start, int end) {
+    if (start <= end) return [for (var i = start; i <= end; i++) i];
+    return [
+      for (var i = start; i <= 7; i++) i,
+      for (var i = 1; i <= end; i++) i,
+    ];
+  }
+
+  String _weeklyRangeText(int start, int end) {
+    return '${_dowNames[start]}–${_dowNames[end]}';
+  }
+
+  // ---------- Reverse geocode ----------
+  Future<void> _reverseGeocode(LatLng ll) async {
+    final myReq = ++_addrReq;
+    setState(() {
+      _selectedAddress = null;
+      _resolvingAddress = true;
+    });
+
+    String? address;
+
+    // 1) Device geocoder (not available on web)
+    try {
+      if (!kIsWeb) {
+        final places = await geo.placemarkFromCoordinates(ll.latitude, ll.longitude);
+        if (places.isNotEmpty) {
+          final p = places.first;
+          final parts = [
+            if ((p.street ?? '').trim().isNotEmpty) p.street,
+            if ((p.subLocality ?? '').trim().isNotEmpty) p.subLocality,
+            if ((p.locality ?? '').trim().isNotEmpty) p.locality,
+            if ((p.administrativeArea ?? '').trim().isNotEmpty) p.administrativeArea,
+            if ((p.postalCode ?? '').trim().isNotEmpty) p.postalCode,
+            if ((p.country ?? '').trim().isNotEmpty) p.country,
+          ];
+          final composed = parts.join(', ').trim();
+          if (composed.isNotEmpty) address = composed;
+        }
+      }
+    } catch (_) {}
+
+    // 2) Fallback: Nominatim
+    if (address == null || address.trim().isEmpty) {
+      try {
+        final uri = Uri.parse(
+          'https://nominatim.openstreetmap.org/reverse'
+              '?format=jsonv2&lat=${ll.latitude}&lon=${ll.longitude}&addressdetails=1',
+        );
+        final resp = await http.get(
+          uri,
+          headers: {'User-Agent': 'MyMarketApp/1.0 (you@example.com)'},
+        );
+        if (resp.statusCode == 200) {
+          final data = jsonDecode(resp.body) as Map<String, dynamic>;
+          final a = data['address'] as Map<String, dynamic>?;
+          if (a != null) {
+            final street = [
+              a['house_number'],
+              (a['road'] ?? a['pedestrian'] ?? a['footway'] ?? a['cycleway'])
+            ].whereType<String>().join(' ').trim();
+            final city = a['city'] ?? a['town'] ?? a['village'] ?? a['suburb'];
+            final state = a['state'];
+            final postcode = a['postcode'];
+            final country = a['country'];
+            final parts = [
+              if (street.isNotEmpty) street,
+              if (city != null) city,
+              if (state != null) state,
+              if (postcode != null) postcode,
+              if (country != null) country,
+            ];
+            final composed = parts.join(', ').trim();
+            address = composed.isNotEmpty
+                ? composed
+                : (data['display_name'] as String?);
+          } else {
+            address = data['display_name'] as String?;
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (!mounted || myReq != _addrReq) return;
+
+    setState(() {
+      _selectedAddress = (address?.trim().isNotEmpty ?? false) ? address : null;
+      if (!_manualAddress) {
+        _addressCtrl.text = _selectedAddress ?? '';
+      }
+      _resolvingAddress = false;
+    });
+  }
+
+  // ---------- Forward geocode (address -> map select) ----------
+  Future<void> _forwardGeocodeAndSelect(String query) async {
+    if (query.trim().isEmpty) return;
+    setState(() => _searchingAddress = true);
+
+    LatLng? ll;
+    String? prettyAddress;
+
+    // A) Device geocoder first (not on web)
+    try {
+      if (!kIsWeb) {
+        final results = await geo.locationFromAddress(query);
+        if (results.isNotEmpty) {
+          final r = results.first;
+          ll = LatLng(r.latitude, r.longitude);
+        }
+      }
+    } catch (_) {}
+
+    // B) Fallback to Nominatim search
+    if (ll == null) {
+      try {
+        final uri = Uri.parse(
+          'https://nominatim.openstreetmap.org/search'
+              '?q=${Uri.encodeQueryComponent(query)}&format=jsonv2&limit=1&addressdetails=1',
+        );
+        final resp = await http.get(
+          uri,
+          headers: {'User-Agent': 'MyMarketApp/1.0 (you@example.com)'},
+        );
+        if (resp.statusCode == 200) {
+          final list = jsonDecode(resp.body) as List<dynamic>;
+          if (list.isNotEmpty) {
+            final m = list.first as Map<String, dynamic>;
+            final lat = double.tryParse(m['lat'] as String? ?? '');
+            final lon = double.tryParse(m['lon'] as String? ?? '');
+            if (lat != null && lon != null) {
+              ll = LatLng(lat, lon);
+              prettyAddress = (m['display_name'] as String?)?.trim();
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (!mounted) return;
+    setState(() => _searchingAddress = false);
+
+    if (ll == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Address not found.')),
+      );
+      return;
+    }
+
+    // Select it on the map and resolve/display a clean address
+    setState(() {
+      _selected = ll!;
+      _selectedAddress = prettyAddress; // may be null; reverse will refine
+    });
+    _mapController.move(ll!, 16);
+    // Also run reverse geocode to normalize address text (fills field if manual off)
+    await _reverseGeocode(ll!);
+  }
+
+  // ---------- Images ----------
   Future<void> _pickImages() async {
     final files = await _picker.pickMultiImage(imageQuality: 85);
     if (files.isNotEmpty) {
@@ -105,25 +295,17 @@ class _AddMarketPageState extends State<AddMarketPage> {
     final storage = FirebaseStorage.instance;
     final urls = <String>[];
 
-    // Upload sequentially to keep memory usage down & ensure awaited order
     for (final x in _pickedImages) {
       try {
         final bytes = await x.readAsBytes();
-
-        // make a stable unique filename
         final fileName =
             '${DateTime.now().millisecondsSinceEpoch}_${x.name.hashCode}.jpg';
-
         final ref = storage.ref().child('markets/$marketId/photos/$fileName');
-
-        // Upload and then read the URL **from the returned snapshot's ref**
         final meta = SettableMetadata(contentType: 'image/jpeg');
         final snapshot = await ref.putData(bytes, meta);
-
-        final url = await snapshot.ref.getDownloadURL(); // ✅ avoids not-found
+        final url = await snapshot.ref.getDownloadURL();
         urls.add(url);
       } catch (e) {
-        // If one image fails, continue with others but surface a message.
         debugPrint('Image upload failed: $e');
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -165,20 +347,51 @@ class _AddMarketPageState extends State<AddMarketPage> {
 
       final keywords = _keywordsFrom('$name $subtitle $type');
 
-      final hoursMap = {
-        'schema': 'daily',
-        'daily': _openDaily,
-        'open': _hhmm(_openAt),
-        'close': _hhmm(_closeAt),
-      };
-      final hoursText =
-          '${_openAt.format(context)} – ${_closeAt.format(context)}'
-          '${_openDaily ? '' : ' (selected days)'}';
+      // ---------------- Hours payload & text ----------------
+      Map<String, dynamic> hoursMap;
+      String hoursText;
 
-      final computedOpenNow = _openDaily && _isOpenNowLocal(_openAt, _closeAt);
+      if (_weekly) {
+        final days = _daysBetweenInclusive(_startDow, _endDow);
+        hoursMap = {
+          'schema': 'weekly',
+          'days': days,             // ex: [1,2,3,4,5]
+          'open': _hhmm(_openAt),
+          'close': _hhmm(_closeAt),
+        };
+        hoursText =
+        '${_weeklyRangeText(_startDow, _endDow)}, ${_openAt.format(context)} – ${_closeAt.format(context)}';
+      } else {
+        hoursMap = {
+          'schema': 'daily',
+          'daily': _openDaily,
+          'open': _hhmm(_openAt),
+          'close': _hhmm(_closeAt),
+        };
+        hoursText =
+        '${_openAt.format(context)} – ${_closeAt.format(context)}'
+            '${_openDaily ? '' : ' (selected days)'}';
+      }
 
-      // ✅ Upload images first, get their URLs
+      // openNow calculation
+      bool computedOpenNow;
+      if (_weekly) {
+        final today = DateTime.now().weekday; // 1..7
+        final inRange = _daysBetweenInclusive(_startDow, _endDow).contains(today);
+        computedOpenNow = inRange && _isOpenNowLocal(_openAt, _closeAt);
+      } else {
+        computedOpenNow = _openDaily && _isOpenNowLocal(_openAt, _closeAt);
+      }
+      // ------------------------------------------------------
+
+      // Upload images first
       final imageUrls = await _uploadImages(marketId);
+
+      // Choose address to save (manual overrides reverse-geocoded)
+      final String addressToSave =
+      (_manualAddress && _addressCtrl.text.trim().isNotEmpty)
+          ? _addressCtrl.text.trim()
+          : (_selectedAddress ?? '');
 
       final batch = db.batch();
       final uid = FirebaseAuth.instance.currentUser!.uid;
@@ -193,7 +406,8 @@ class _AddMarketPageState extends State<AddMarketPage> {
         'featured': false,
         'type': type,
         'latLng': {'lat': lat, 'lng': lng},
-        'images': imageUrls,                 // ✅ stored images
+        'address': addressToSave,
+        'images': imageUrls,
         'hoursText': hoursText,
         'hours': hoursMap,
         'nameKeywords': keywords,
@@ -214,8 +428,9 @@ class _AddMarketPageState extends State<AddMarketPage> {
         'hours': hoursMap,
         'type': type,
         'location': {'lat': lat, 'lng': lng},
+        'address': addressToSave,
         'amenities': [],
-        'photos': imageUrls,                 // ✅ stored photos (detail doc)
+        'photos': imageUrls,
         'contact': {'phone': '', 'email': '', 'website': ''},
         'ownerUid': uid,
         'status': 'pending',
@@ -252,6 +467,8 @@ class _AddMarketPageState extends State<AddMarketPage> {
 
   @override
   Widget build(BuildContext context) {
+    final canSearch = _addressCtrl.text.trim().isNotEmpty && !_searchingAddress;
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Add New Market'),
@@ -293,17 +510,65 @@ class _AddMarketPageState extends State<AddMarketPage> {
             ),
             const SizedBox(height: 16),
 
-            Row(
-              children: [
-                const Text('Open daily'),
-                const SizedBox(width: 6),
-                Switch(
-                  value: _openDaily,
-                  activeColor: _brand,
-                  onChanged: (v) => setState(() => _openDaily = v),
-                ),
-              ],
+            // Daily vs Weekly (recurring range)
+            SwitchListTile(
+              value: _weekly,
+              activeColor: _brand,
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Recurring (weekly range)'),
+              subtitle: const Text('Choose day range when enabled'),
+              onChanged: (v) => setState(() => _weekly = v),
             ),
+            if (_weekly)
+              Row(
+                children: [
+                  Expanded(
+                    child: DropdownButtonFormField<int>(
+                      value: _startDow,
+                      decoration: const InputDecoration(
+                        labelText: 'From',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: [1, 2, 3, 4, 5, 6, 7]
+                          .map((d) => DropdownMenuItem(
+                          value: d, child: Text(_dowNames[d]!)))
+                          .toList(),
+                      onChanged: (v) => setState(() => _startDow = v ?? 1),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: DropdownButtonFormField<int>(
+                      value: _endDow,
+                      decoration: const InputDecoration(
+                        labelText: 'To',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: [1, 2, 3, 4, 5, 6, 7]
+                          .map((d) => DropdownMenuItem(
+                          value: d, child: Text(_dowNames[d]!)))
+                          .toList(),
+                      onChanged: (v) => setState(() => _endDow = v ?? 5),
+                    ),
+                  ),
+                ],
+              ),
+
+            if (!_weekly) ...[
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  const Text('Open daily'),
+                  const SizedBox(width: 6),
+                  Switch(
+                    value: _openDaily,
+                    activeColor: _brand,
+                    onChanged: (v) => setState(() => _openDaily = v),
+                  ),
+                ],
+              ),
+            ],
+
             Row(
               children: [
                 Expanded(
@@ -411,6 +676,50 @@ class _AddMarketPageState extends State<AddMarketPage> {
 
             const SizedBox(height: 16),
 
+            // ===== Manual address toggle + input + SEARCH =====
+            SwitchListTile(
+              value: _manualAddress,
+              activeColor: _brand,
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Enter address manually'),
+              subtitle: const Text('Turn on to type and search a custom address'),
+              onChanged: (v) {
+                setState(() {
+                  _manualAddress = v;
+                  if (!v) {
+                    _addressCtrl.text = _selectedAddress ?? '';
+                  }
+                });
+              },
+            ),
+            TextFormField(
+              controller: _addressCtrl,
+              enabled: _manualAddress, // read-only if manual is off
+              maxLines: 2,
+              decoration: InputDecoration(
+                labelText: 'Address',
+                hintText: '48 Elizabeth St, Hobart TAS 7000, Australia',
+                border: const OutlineInputBorder(),
+                suffixIcon: _searchingAddress
+                    ? const Padding(
+                  padding: EdgeInsets.all(12),
+                  child: SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                )
+                    : IconButton(
+                  tooltip: 'Search address',
+                  icon: const Icon(Icons.search),
+                  onPressed: (_manualAddress && canSearch)
+                      ? () => _forwardGeocodeAndSelect(_addressCtrl.text)
+                      : null,
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+
             ClipRRect(
               borderRadius: BorderRadius.circular(14),
               child: SizedBox(
@@ -420,7 +729,13 @@ class _AddMarketPageState extends State<AddMarketPage> {
                   options: MapOptions(
                     initialCenter: _center,
                     initialZoom: 13,
-                    onTap: (tap, ll) => setState(() => _selected = ll),
+                    onTap: (tap, ll) {
+                      setState(() {
+                        _selected = ll;
+                        _selectedAddress = null;
+                      });
+                      _reverseGeocode(ll);
+                    },
                   ),
                   children: [
                     TileLayer(
@@ -446,17 +761,22 @@ class _AddMarketPageState extends State<AddMarketPage> {
             const SizedBox(height: 8),
 
             Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Icon(Icons.place,
                     color: _selected == null ? Colors.grey : _brand, size: 18),
                 const SizedBox(width: 6),
                 Expanded(
-                  child: Text(
-                    _selected == null
-                        ? 'Tap on the map to set location'
+                  child: _selected == null
+                      ? const Text('Tap on the map to set location')
+                      : (_resolvingAddress
+                      ? const Text('Resolving address…')
+                      : Text(
+                    _selectedAddress?.isNotEmpty == true
+                        ? _selectedAddress!
                         : 'Selected: ${_selected!.latitude.toStringAsFixed(6)}, '
                         '${_selected!.longitude.toStringAsFixed(6)}',
-                  ),
+                  )),
                 ),
                 if (_selected != null)
                   TextButton(

@@ -32,22 +32,19 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _initLocation() async {
     try {
-      // Request permission if needed, then read current location.
       LocationPermission p = await Geolocator.checkPermission();
       if (p == LocationPermission.denied) {
         p = await Geolocator.requestPermission();
       }
       if (p == LocationPermission.deniedForever ||
           (p != LocationPermission.always && p != LocationPermission.whileInUse)) {
-        return; // keep _me null; Near Me will show "No markets found."
+        return;
       }
-
       final pos = await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
       );
       setState(() => _me = LatLng(pos.latitude, pos.longitude));
     } catch (e) {
-      // If GPS fails, we just skip Near Me filtering.
       debugPrint('Location error: $e');
     }
   }
@@ -64,7 +61,7 @@ class _HomePageState extends State<HomePage> {
       delegate: MarketSearchDelegate(
         repo: _repo,
         accent: _brand,
-        rootContext: context, // used for navigation after closing search
+        rootContext: context,
       ),
     );
   }
@@ -73,6 +70,61 @@ class _HomePageState extends State<HomePage> {
     FocusScope.of(context).unfocus();
     _openSearch();
   }
+
+  // -------- Open Now helpers (supports overnight) --------
+  int? _parseHhmm(String? s) {
+    if (s == null) return null;
+    final m = RegExp(r'^(\d{1,2}):(\d{2})$').firstMatch(s.trim());
+    if (m == null) return null;
+    final h = int.tryParse(m.group(1)!);
+    final mm = int.tryParse(m.group(2)!);
+    if (h == null || mm == null) return null;
+    return h * 60 + mm;
+  }
+
+  bool _isOpenNowFromHours(Map<String, dynamic> hours) {
+    final now = TimeOfDay.now();
+    final n = now.hour * 60 + now.minute;
+
+    final schema = (hours['schema'] as String?) ?? 'daily';
+    final o = _parseHhmm(hours['open'] as String?);
+    final c = _parseHhmm(hours['close'] as String?);
+    if (o == null || c == null) return false;
+
+    if (schema == 'weekly') {
+      final days = (hours['days'] as List?)?.whereType<int>().toList() ?? const <int>[];
+      final today = DateTime.now().weekday; // 1..7
+      final yesterday = today == 1 ? 7 : (today - 1);
+
+      if (c > o) {
+        // same-day window
+        return days.contains(today) && n >= o && n < c;
+      } else {
+        // overnight: either after today's open or before close from yesterday
+        return (days.contains(yesterday) && n < c) || (days.contains(today) && n >= o);
+      }
+    } else {
+      // daily schema
+      final daily = (hours['daily'] as bool?) ?? false;
+      if (!daily) return false;
+
+      if (c > o) {
+        return n >= o && n < c;
+      } else {
+        // overnight daily
+        return n >= o || n < c;
+      }
+    }
+  }
+
+  bool _marketIsOpenNow(Market m) {
+    final hours = (m as dynamic).hours as Map<String, dynamic>?; // allow Market without hours field
+    if (hours != null && hours.isNotEmpty) {
+      return _isOpenNowFromHours(hours);
+    }
+    return m.openNow; // legacy fallback
+  }
+  // ------------------------------------------------------
 
   @override
   Widget build(BuildContext context) {
@@ -89,15 +141,14 @@ class _HomePageState extends State<HomePage> {
                 borderRadius: BorderRadius.circular(14),
                 child: TextField(
                   controller: _searchCtrl,
-                  readOnly: true, // tap opens SearchDelegate
+                  readOnly: true,
                   onTap: _openSearch,
                   textInputAction: TextInputAction.search,
                   onSubmitted: _submitSearch,
                   decoration: InputDecoration(
                     hintText: 'Search Markets',
                     border: InputBorder.none,
-                    contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
                     prefixIcon: const Icon(Icons.search, color: Colors.black54),
                     suffixIcon: IconButton(
                       icon: Icon(Icons.tune_rounded, color: _brand),
@@ -159,8 +210,6 @@ class _HomePageState extends State<HomePage> {
 
           // GRID of markets depending on filter
           StreamBuilder<List<Market>>(
-            // Pull "all" (efficient enough for small/med datasets). For big sets,
-            // move filters server-side in your MarketRepository.
             stream: _repo.streamSearch("", limit: 100),
             builder: (context, snap) {
               if (snap.connectionState == ConnectionState.waiting) {
@@ -174,15 +223,20 @@ class _HomePageState extends State<HomePage> {
               var items = snap.data ?? const <Market>[];
 
               // --- Apply filters ---
-              // inside the StreamBuilder where you have `items`
               if (_activeFilter == 'open') {
-                items = items.where((m) => m.isOpenNow).toList(); // <-- compute now
+                items = items.where(_marketIsOpenNow).toList();
               } else if (_activeFilter == 'near' && _me != null) {
-                // your near-me logic
+                // your near-me logic (optional)
               } else if (_activeFilter == 'featured') {
-                items = items.where((m) => m.featured == true).toList();
+                // Ratings 4.0–5.0 only, highest first
+                items = items
+                    .where((m) {
+                  final r = (m.rating).toDouble();
+                  return r >= 4.0 && r.isFinite;
+                })
+                    .toList()
+                  ..sort((a, b) => (b.rating).compareTo(a.rating));
               }
-
 
               if (items.isEmpty) {
                 return const SliverToBoxAdapter(
@@ -217,7 +271,7 @@ class _HomePageState extends State<HomePage> {
                                 name: m.name,
                                 subtitle: m.subtitle,
                                 description: m.description,
-                                openNow: m.openNow,
+                                openNow: _marketIsOpenNow(m),
                                 hoursText: m.hoursText,
                                 rating: m.rating,
                                 location: m.latLng,
@@ -273,7 +327,7 @@ class _HomePageState extends State<HomePage> {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         decoration: BoxDecoration(
-          color: active ? _brand.withValues(alpha: .12) : Colors.white, // FIX
+          color: active ? _brand.withValues(alpha: .12) : Colors.white,
           borderRadius: BorderRadius.circular(24),
           border: Border.all(color: _brand),
         ),
@@ -312,7 +366,7 @@ class _MarketCard extends StatelessWidget {
         decoration: BoxDecoration(
           color: Colors.white,
           borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: accent.withValues(alpha: .5)), // FIX
+          border: Border.all(color: accent.withValues(alpha: .5)),
           boxShadow: const [
             BoxShadow(
               color: Color(0x11000000),
@@ -346,8 +400,7 @@ class _MarketCard extends StatelessWidget {
                     market.name,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                        fontSize: 14, fontWeight: FontWeight.w700),
+                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
                   ),
                   const SizedBox(height: 4),
                   Row(
@@ -372,8 +425,7 @@ class _MarketCard extends StatelessWidget {
   }
 }
 
-/// === Search, same UX pattern as your map page ===
-/// (Kept here for convenience so HomePage compiles without extra imports.)
+/// === Search Delegate ===
 class MarketSearchDelegate extends SearchDelegate<String> {
   final MarketRepository repo;
   final Color accent;
@@ -426,9 +478,47 @@ class MarketSearchDelegate extends SearchDelegate<String> {
     );
   }
 
+  // Duplicate helper here so this class compiles independently
+  int? _parseHhmm(String? s) {
+    if (s == null) return null;
+    final m = RegExp(r'^(\d{1,2}):(\d{2})$').firstMatch(s.trim());
+    if (m == null) return null;
+    final h = int.tryParse(m.group(1)!);
+    final mm = int.tryParse(m.group(2)!);
+    if (h == null || mm == null) return null;
+    return h * 60 + mm;
+  }
+
+  bool _isOpenNowFromHours(Map<String, dynamic> hours) {
+    final now = TimeOfDay.now();
+    final n = now.hour * 60 + now.minute;
+
+    final schema = (hours['schema'] as String?) ?? 'daily';
+    final o = _parseHhmm(hours['open'] as String?);
+    final c = _parseHhmm(hours['close'] as String?);
+    if (o == null || c == null) return false;
+
+    if (schema == 'weekly') {
+      final days = (hours['days'] as List?)?.whereType<int>().toList() ?? const <int>[];
+      final today = DateTime.now().weekday; // 1..7
+      final yesterday = today == 1 ? 7 : (today - 1);
+      if (c > o) {
+        return days.contains(today) && n >= o && n < c;
+      } else {
+        return (days.contains(yesterday) && n < c) || (days.contains(today) && n >= o);
+      }
+    } else {
+      final daily = (hours['daily'] as bool?) ?? false;
+      if (!daily) return false;
+      return (c > o) ? (n >= o && n < c) : (n >= o || n < c);
+    }
+  }
+
   void _openDetails(Market m, BuildContext context) {
     close(context, m.id);
+    // Navigate after closing the search
     Future.microtask(() {
+      final hours = (m as dynamic).hours as Map<String, dynamic>? ?? const {};
       Navigator.of(rootContext).push(
         MaterialPageRoute(
           builder: (_) => MarketDetailsPage(
@@ -436,7 +526,7 @@ class MarketSearchDelegate extends SearchDelegate<String> {
             name: m.name,
             subtitle: m.subtitle,
             description: m.description,
-            openNow: m.openNow,
+            openNow: hours.isNotEmpty ? _isOpenNowFromHours(hours) : m.openNow,
             hoursText: m.hoursText,
             rating: m.rating,
             location: m.latLng,
@@ -490,7 +580,7 @@ class _SearchResultsList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<List<Market>>(
-      stream: repo.streamSearch(filter, limit: 100), // uses nameKeywords
+      stream: repo.streamSearch(filter, limit: 100),
       builder: (context, snap) {
         if (snap.connectionState == ConnectionState.waiting) {
           return const Center(

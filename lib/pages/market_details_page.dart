@@ -17,9 +17,9 @@ class MarketDetailsPage extends StatefulWidget {
   final String name;
   final String subtitle;
   final String description;
-  final bool openNow;
-  final String hoursText;
-  final double rating;          // initial hint; live avg is computed from reviews
+  final bool openNow;           // fallback hint
+  final String hoursText;       // fallback hint
+  final double rating;          // initial hint; live avg computed from reviews
   final LatLng location;        // LatLng(latitude, longitude)
   final List<String> images;
 
@@ -45,6 +45,10 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
   final PageController _pageCtrl = PageController();
   final MapController _miniMap = MapController();
   int _page = 0;
+
+  // Live market doc stream (to get address + hours)
+  Stream<DocumentSnapshot<Map<String, dynamic>>> get _marketStream =>
+      FirebaseFirestore.instance.collection('markets').doc(widget.marketId).snapshots();
 
   LatLng get _loc {
     final raw = widget.location;
@@ -139,8 +143,6 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
     }
   }
 
-
-
   Future<void> _openDirections() async {
     final loc = _loc;
     final lat = loc.latitude.toStringAsFixed(6);
@@ -150,7 +152,7 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
     if (Platform.isAndroid) {
       final geo = Uri.parse('geo:0,0?q=$lat,$lng($name)');
       if (await canLaunchUrl(geo) && await launchUrl(geo, mode: LaunchMode.externalApplication)) return;
-      final nav = Uri.parse('google.navigation:q=$lat,$lng');
+      final nav = Uri.parse('google.navigation?q=$lat,$lng');
       if (await canLaunchUrl(nav) && await launchUrl(nav, mode: LaunchMode.externalApplication)) return;
     }
     final gmapsApp = Uri.parse('comgooglemaps://?daddr=$lat,$lng&directionsmode=driving');
@@ -231,6 +233,78 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
     }
   }
 
+  // Persist average rating to the market doc so HomePage can filter by it
+  double? _lastWrittenAvg;
+  Future<void> _updateMarketRating(double avg) async {
+    if (_lastWrittenAvg != null && (avg - _lastWrittenAvg!).abs() < 0.05) return;
+    _lastWrittenAvg = avg;
+    try {
+      await FirebaseFirestore.instance.collection('markets').doc(widget.marketId).set(
+        {'rating': double.parse(avg.toStringAsFixed(2))},
+        SetOptions(merge: true),
+      );
+    } catch (_) {}
+  }
+
+  // ---------- Hours helpers (compute Open/Closed from stored map) ----------
+  // Map schema:
+  // - daily:  {'schema':'daily','daily':bool,'open':'HH:mm','close':'HH:mm'}
+  // - weekly: {'schema':'weekly','days':[1..7],'open':'HH:mm','close':'HH:mm'}
+  bool _computeOpenNow(Map<String, dynamic> hours) {
+    String? openStr, closeStr;
+    final nowTod = TimeOfDay.now();
+    final n = nowTod.hour * 60 + nowTod.minute;
+
+    if (hours['schema'] == 'weekly') {
+      final days = (hours['days'] as List?)?.whereType<int>().toList() ?? <int>[];
+      openStr = hours['open'] as String?;
+      closeStr = hours['close'] as String?;
+      if (openStr == null || closeStr == null) return false;
+
+      final o = _parseHhmm(openStr);
+      final c = _parseHhmm(closeStr);
+      if (o == null || c == null) return false;
+
+      final today = DateTime.now().weekday; // 1..7
+      final yesterday = today == 1 ? 7 : (today - 1);
+
+      if (c > o) {
+        // same-day window
+        return days.contains(today) && n >= o && n < c;
+      } else {
+        // overnight window (e.g., 21:00 → 05:00)
+        final openFromYesterday = days.contains(yesterday) && n < c; // past midnight
+        final openTonight = days.contains(today) && n >= o;          // after evening open
+        return openFromYesterday || openTonight;
+      }
+    } else {
+      final daily = (hours['daily'] as bool?) ?? false;
+      openStr = hours['open'] as String?;
+      closeStr = hours['close'] as String?;
+      if (!daily || openStr == null || closeStr == null) return false;
+
+      final o = _parseHhmm(openStr);
+      final c = _parseHhmm(closeStr);
+      if (o == null || c == null) return false;
+
+      if (c > o) {
+        return n >= o && n < c;
+      } else {
+        // overnight daily (open every day across midnight)
+        return n >= o || n < c;
+      }
+    }
+  }
+
+  int? _parseHhmm(String s) {
+    final m = RegExp(r'^(\d{1,2}):(\d{2})$').firstMatch(s.trim());
+    if (m == null) return null;
+    final h = int.tryParse(m.group(1)!);
+    final mm = int.tryParse(m.group(2)!);
+    if (h == null || mm == null) return null;
+    return h * 60 + mm;
+  }
+
   @override
   Widget build(BuildContext context) {
     final loc = _loc;
@@ -261,147 +335,186 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
         ],
       ),
 
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-        children: [
-          // --- Image carousel ---
-          if (widget.images.isNotEmpty)
-            ClipRRect(
-              borderRadius: BorderRadius.circular(14),
-              child: AspectRatio(
-                aspectRatio: 16 / 9,
-                child: PageView.builder(
-                  controller: _pageCtrl,
-                  onPageChanged: (i) => setState(() => _page = i),
-                  itemCount: widget.images.length,
-                  itemBuilder: (_, i) => Image.network(widget.images[i], fit: BoxFit.cover),
-                ),
-              ),
-            )
-          else
-            Container(
-              height: 180,
-              decoration: BoxDecoration(color: Colors.grey.shade200, borderRadius: BorderRadius.circular(14)),
-              child: const Center(child: Icon(Icons.store, size: 48, color: Colors.black38)),
-            ),
-          const SizedBox(height: 8),
-          if (widget.images.isNotEmpty)
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: List.generate(
-                widget.images.length,
-                    (i) => Container(
-                  margin: const EdgeInsets.symmetric(horizontal: 4),
-                  width: 8, height: 8,
-                  decoration: BoxDecoration(color: i == _page ? _brand : _brand.withValues(alpha: .35), shape: BoxShape.circle),
-                ),
-              ),
-            ),
-          const SizedBox(height: 12),
+      body: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+        stream: _marketStream,
+        builder: (context, marketSnap) {
+          final marketData = marketSnap.data?.data();
+          final address = (marketData?['address'] as String?)?.trim() ?? '';
+          final hoursText = (marketData?['hoursText'] as String?)?.trim() ?? widget.hoursText;
+          final hoursMap = marketData?['hours'] as Map<String, dynamic>?;
+          final isOpen = hoursMap != null ? _computeOpenNow(hoursMap) : widget.openNow;
 
-          // --- Title + subtitle + Open Now ---
-          Center(
-            child: Column(
-              children: [
-                Text(widget.name, textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900, color: _brand)),
-                const SizedBox(height: 4),
-                Text(widget.subtitle, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: Colors.black87)),
-                const SizedBox(height: 8),
-                if (widget.openNow)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-                    decoration: BoxDecoration(border: Border.all(color: _brand), borderRadius: BorderRadius.circular(10)),
-                    child: Text('Open Now', style: TextStyle(color: _brand, fontWeight: FontWeight.w700)),
-                  ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 14),
-
-          if (widget.description.isNotEmpty) ...[
-            Text(widget.description, textAlign: TextAlign.center, style: const TextStyle(fontSize: 15, height: 1.4)),
-            const SizedBox(height: 14),
-          ],
-          const Divider(),
-
-          // --- Hours + dynamic average rating ---
-          Row(
+          return ListView(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
             children: [
-              const Text('Opening Hours', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-              const Spacer(),
-              Text(widget.hoursText, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: _brand)),
-            ],
-          ),
-          const SizedBox(height: 6),
-          _AverageRatingBar(reviewsStream: _reviewsCol.snapshots()),
-          const SizedBox(height: 10),
-
-          // --- Mini Map ---
-          ClipRRect(
-            borderRadius: BorderRadius.circular(12),
-            child: SizedBox(
-              height: 180,
-              child: FlutterMap(
-                key: ValueKey(widget.marketId),
-                mapController: _miniMap,
-                options: MapOptions(
-                  initialCenter: loc,
-                  initialZoom: 14.5,
-                  interactionOptions: const InteractionOptions(flags: InteractiveFlag.none),
-                ),
-                children: [
-                  TileLayer(
-                    urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                    userAgentPackageName: 'com.example.my_market_mobile_app_project',
-                  ),
-                  MarkerLayer(markers: [
-                    Marker(
-                      point: loc, width: 40, height: 40,
-                      child: const Icon(Icons.location_on, color: Colors.red, size: 36),
+              // --- Image carousel ---
+              if (widget.images.isNotEmpty)
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(14),
+                  child: AspectRatio(
+                    aspectRatio: 16 / 9,
+                    child: PageView.builder(
+                      controller: _pageCtrl,
+                      onPageChanged: (i) => setState(() => _page = i),
+                      itemCount: widget.images.length,
+                      itemBuilder: (_, i) => Image.network(widget.images[i], fit: BoxFit.cover),
                     ),
-                  ]),
+                  ),
+                )
+              else
+                Container(
+                  height: 180,
+                  decoration: BoxDecoration(color: Colors.grey.shade200, borderRadius: BorderRadius.circular(14)),
+                  child: const Center(child: Icon(Icons.store, size: 48, color: Colors.black38)),
+                ),
+              const SizedBox(height: 8),
+              if (widget.images.isNotEmpty)
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: List.generate(
+                    widget.images.length,
+                        (i) => Container(
+                      margin: const EdgeInsets.symmetric(horizontal: 4),
+                      width: 8, height: 8,
+                      decoration: BoxDecoration(color: i == _page ? _brand : _brand.withOpacity(.35), shape: BoxShape.circle),
+                    ),
+                  ),
+                ),
+              const SizedBox(height: 12),
+
+              // --- Title + subtitle + Open/Closed Now ---
+              Center(
+                child: Column(
+                  children: [
+                    Text(widget.name, textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900, color: _brand)),
+                    const SizedBox(height: 4),
+                    Text(widget.subtitle,
+                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: Colors.black87)),
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+                      decoration: BoxDecoration(
+                        border: Border.all(color: isOpen ? _brand : Colors.red),
+                        borderRadius: BorderRadius.circular(10),
+                        color: isOpen ? _brand.withOpacity(.08) : Colors.red.withOpacity(.08),
+                      ),
+                      child: Text(
+                        isOpen ? 'Open Now' : 'Closed Now',
+                        style: TextStyle(
+                          color: isOpen ? _brand : Colors.red,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+
+              // --- Address (actual) ---
+              if (address.isNotEmpty) ...[
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(Icons.place, color: _brand),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(address, style: const TextStyle(fontSize: 15, height: 1.35)),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+              ],
+
+              if (widget.description.isNotEmpty) ...[
+                Text(widget.description, textAlign: TextAlign.center, style: const TextStyle(fontSize: 15, height: 1.4)),
+                const SizedBox(height: 14),
+              ],
+              const Divider(),
+
+              // --- Hours + dynamic average rating ---
+              Row(
+                children: [
+                  const Text('Opening Hours', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                  const Spacer(),
+                  Text(hoursText, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: _brand)),
                 ],
               ),
-            ),
-          ),
-          const SizedBox(height: 16),
+              const SizedBox(height: 6),
+              _AverageRatingBar(
+                reviewsStream: _reviewsCol.snapshots(),
+                onAverage: _updateMarketRating,
+              ),
+              const SizedBox(height: 10),
 
-          // --- Actions ---
-          StreamBuilder<bool>(
-            stream: _savedStream(),
-            builder: (context, snap) {
-              final saved = snap.data ?? false;
-              return GridView(
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: 2, mainAxisSpacing: 12, crossAxisSpacing: 12, childAspectRatio: 3.8,
-                ),
-                children: [
-                  _actionButton(icon: Icons.near_me, label: 'Directions', onTap: _openDirections),
-                  _actionButton(
-                    icon: saved ? Icons.bookmark : Icons.bookmark_border,
-                    label: 'Saved Places',
-                    onTap: () => _toggleSaved(!saved),
-                    active: saved,
+              // --- Mini Map ---
+              ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: SizedBox(
+                  height: 180,
+                  child: FlutterMap(
+                    key: ValueKey(widget.marketId),
+                    mapController: _miniMap,
+                    options: MapOptions(
+                      initialCenter: loc,
+                      initialZoom: 14.5,
+                      interactionOptions: const InteractionOptions(flags: InteractiveFlag.none),
+                    ),
+                    children: [
+                      TileLayer(
+                        urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                        userAgentPackageName: 'com.example.my_market_mobile_app_project',
+                      ),
+                      MarkerLayer(markers: [
+                        Marker(
+                          point: loc, width: 40, height: 40,
+                          child: const Icon(Icons.location_on, color: Colors.red, size: 36),
+                        ),
+                      ]),
+                    ],
                   ),
-                  _actionButton(icon: Icons.share, label: 'Share', onTap: _share),
-                  _actionButton(icon: Icons.rate_review, label: 'Write a Review', onTap: _writeReview),
-                ],
-              );
-            },
-          ),
+                ),
+              ),
+              const SizedBox(height: 16),
 
-          const SizedBox(height: 24),
-          const Divider(),
-          const SizedBox(height: 8),
+              // --- Actions ---
+              StreamBuilder<bool>(
+                stream: _savedStream(),
+                builder: (context, snap) {
+                  final saved = snap.data ?? false;
+                  return GridView(
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: 2, mainAxisSpacing: 12, crossAxisSpacing: 12, childAspectRatio: 3.8,
+                    ),
+                    children: [
+                      _actionButton(icon: Icons.near_me, label: 'Directions', onTap: _openDirections),
+                      _actionButton(
+                        icon: saved ? Icons.bookmark : Icons.bookmark_border,
+                        label: 'Saved Places',
+                        onTap: () => _toggleSaved(!saved),
+                        active: saved,
+                      ),
+                      _actionButton(icon: Icons.share, label: 'Share', onTap: _share),
+                      _actionButton(icon: Icons.rate_review, label: 'Write a Review', onTap: _writeReview),
+                    ],
+                  );
+                },
+              ),
 
-          // --- Reviews list at the bottom ---
-          Text('Reviews', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: _brand)),
-          const SizedBox(height: 8),
-          _ReviewsList(reviewsStream: _reviewsCol.orderBy('updatedAt', descending: true).snapshots()),
-        ],
+              const SizedBox(height: 24),
+              const Divider(),
+              const SizedBox(height: 8),
+
+              // --- Reviews list at the bottom ---
+              Text('Reviews', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: _brand)),
+              const SizedBox(height: 8),
+              _ReviewsList(reviewsStream: _reviewsCol.orderBy('updatedAt', descending: true).snapshots()),
+            ],
+          );
+        },
       ),
     );
   }
@@ -418,7 +531,7 @@ class _MarketDetailsPageState extends State<MarketDetailsPage> {
         side: BorderSide(color: _brand),
         foregroundColor: Colors.black87,
         padding: const EdgeInsets.symmetric(horizontal: 12),
-        backgroundColor: active ? _brand.withValues(alpha: .10) : Colors.white,
+        backgroundColor: active ? _brand.withOpacity(.10) : Colors.white,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
       icon: Icon(icon, color: _brand),
@@ -523,20 +636,37 @@ class _ReviewSheetState extends State<_ReviewSheet> {
 }
 
 /// Star bar that computes live average from reviews stream
-class _AverageRatingBar extends StatelessWidget {
+/// and (optionally) notifies parent via `onAverage`.
+class _AverageRatingBar extends StatefulWidget {
   final Stream<QuerySnapshot<Map<String, dynamic>>> reviewsStream;
-  const _AverageRatingBar({required this.reviewsStream});
+  final void Function(double avg)? onAverage;
+
+  const _AverageRatingBar({
+    required this.reviewsStream,
+    this.onAverage,
+  });
+
+  @override
+  State<_AverageRatingBar> createState() => _AverageRatingBarState();
+}
+
+class _AverageRatingBarState extends State<_AverageRatingBar> {
+  double? _lastSent;
 
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-      stream: reviewsStream,
+      stream: widget.reviewsStream,
       builder: (context, snap) {
         if (!snap.hasData) {
           return Row(children: const [Icon(Icons.star_border, size: 18, color: Color(0xFFFFC107))]);
         }
         final docs = snap.data!.docs;
         if (docs.isEmpty) {
+          if (_lastSent != 0.0 && widget.onAverage != null) {
+            _lastSent = 0.0;
+            WidgetsBinding.instance.addPostFrameCallback((_) => widget.onAverage!(0.0));
+          }
           return const Text('No ratings yet', style: TextStyle(fontSize: 14, color: Colors.black54));
         }
         num sum = 0;
@@ -544,8 +674,14 @@ class _AverageRatingBar extends StatelessWidget {
           final r = d.data()['rating'];
           if (r is num) sum += r;
         }
-        final avg = sum / docs.length;
-        final rounded = avg.clamp(0, 5).toDouble();
+        final avg = (sum / docs.length).clamp(0, 5).toDouble();
+
+        if (widget.onAverage != null && (_lastSent == null || (avg - _lastSent!).abs() >= 0.05)) {
+          _lastSent = avg;
+          WidgetsBinding.instance.addPostFrameCallback((_) => widget.onAverage!(avg));
+        }
+
+        final rounded = avg;
 
         return Row(
           children: [
@@ -640,7 +776,8 @@ class _ReviewTile extends StatelessWidget {
                 Row(
                   children: List.generate(
                     5,
-                        (i) => Icon(i < rating.round() ? Icons.star : Icons.star_border, size: 16, color: const Color(0xFFFFC107)),
+                        (i) => Icon(i < rating.round() ? Icons.star : Icons.star_border,
+                        size: 16, color: const Color(0xFFFFC107)),
                   ),
                 ),
                 if (comment.isNotEmpty) ...[

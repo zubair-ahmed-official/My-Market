@@ -27,7 +27,8 @@ class _FrontPageState extends State<FrontPage> {
   // Filters
   String _selectedType = 'All';
   double _selectedDistanceKm = 5.0; // broader radius
-  final List<String> _types = const ['All', 'Farmers', 'Flea', 'Night', 'Organic'];
+  final List<String> _types = const ['All', 'Farmers', 'Flea', 'Night', 'Organic', 'Coffee Market', 'Clothes Market',
+  'Food Van', 'School Fare', 'Garage Sale'];
 
   @override
   void initState() {
