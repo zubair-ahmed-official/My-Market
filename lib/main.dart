@@ -175,18 +175,39 @@ class _LoginPageState extends State<LoginPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Login')),
+      appBar: AppBar(title: const Text('')),
       body: Padding(
         padding: const EdgeInsets.all(20.0),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            const SizedBox(height: 5),
+            // ===== LOGO AT TOP =====
+            Center(
+              child: Column(
+                children: [
+                  Image.asset(
+                    'assets/images/Logo.jpg',
+                    height: 160,
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    'Login',
+                    style: Theme.of(context).textTheme.headlineSmall!.copyWith(
+                      color: Colors.green[700],
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
             const SizedBox(height: 40),
             TextField(
               controller: usernameController,
               textInputAction: TextInputAction.next,
               decoration: const InputDecoration(
-                labelText: 'Username or Email',
+                labelText: 'Email',
                 border: OutlineInputBorder(),
               ),
             ),
